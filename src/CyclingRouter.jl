@@ -23,8 +23,19 @@ module CyclingRouter
 include("geo.jl")
 include("artifacts.jl")
 
+# Phase 2 — ingest.
+#   osm.jl       : OSM data model + OPL parser
+#   substrate.jl : rideability + surface classification from raw tags
+#   ingest.jl    : osmium pipeline (clip → filter → OPL → parse)
+include("osm.jl")
+include("substrate.jl")
+include("ingest.jl")
+
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
        write_meta, read_meta, status, scan, default_store_root, SCHEMA_VERSION
+export OSMNode, OSMWay, parse_opl, opl_decode
+export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
+export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION
 
 end # module CyclingRouter
