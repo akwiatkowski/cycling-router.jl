@@ -61,6 +61,11 @@ include("serialize.jl")
 #   jobs.jl      : async job manager (queue + worker) for multiple/background tasks
 #   server.jl    : Oxygen HTTP API over the runtime + job manager
 include("runtime.jl")
+
+# Phase 7c — per-edge scenic ingredients (needs the graph + store, defined above).
+#   scenic_ingredients.jl : sample diversity/quietness per edge → separate scenic artifact
+include("scenic_ingredients.jl")
+
 include("cli.jl")
 include("jobs.jl")
 include("server.jl")
@@ -76,6 +81,8 @@ export scenic_features, ScenicPoint, City, parse_features, busy_road_penalty,
 export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, NAT_MEADOW,
        NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, NATURE_CATEGORY_WEIGHT
 export ScalarField, DiversityField, QuietnessField, build_diversity_field, build_quietness_field, scenic_score
+export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
+       load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION
 export RoadGraph, build_graph, n_edges, nodecoord, edge_geometry, nearest_node, shortest_path_length
 export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_RESIDENTIAL,
        HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,

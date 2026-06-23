@@ -14,6 +14,7 @@ using Test
     include("profiles_tests.jl")
     include("router_tests.jl")
     include("route_output_tests.jl")
+    include("scenic_ingredients_tests.jl")
     include("serialize_tests.jl")
     include("runtime_tests.jl")
     include("cli_tests.jl")
