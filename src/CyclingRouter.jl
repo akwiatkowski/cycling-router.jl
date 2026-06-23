@@ -31,11 +31,20 @@ include("osm.jl")
 include("substrate.jl")
 include("ingest.jl")
 
+# Phase 3 — contracted base-cost CSR road graph.
+#   graph.jl     : RoadGraph + build_graph + HighwayClass + smoke-test routing
+include("graph.jl")
+
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
        write_meta, read_meta, status, scan, default_store_root, SCHEMA_VERSION
 export OSMNode, OSMWay, parse_opl, opl_decode
 export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
 export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION
+export RoadGraph, build_graph, n_edges, nodecoord, nearest_node, shortest_path_length
+export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_RESIDENTIAL,
+       HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,
+       HW_BRIDLEWAY, HW_STEPS, HW_OTHER, highway_class, edge_directions
+export haversine, quantize, dequantize, QUANT_SCALE
 
 end # module CyclingRouter

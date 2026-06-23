@@ -2,13 +2,19 @@
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "edb75956bf1f81da7ba1639e6eecea5acd53a594"
+project_hash = "3c4af7649e29b31301b9aa10f452d5d91ecc175e"
 
 [[deps.CyclingRouter]]
-deps = ["Dates", "JSON3", "Printf", "SHA"]
+deps = ["Dates", "JSON3", "Printf", "SHA", "Unicode"]
 path = "."
 uuid = "5b3d5a76-bb7e-445b-bf58-6dce35952b55"
 version = "0.1.0"
+
+[[deps.DataStructures]]
+deps = ["OrderedCollections"]
+git-tree-sha1 = "6fb53a69613a0b2b68a0d12671717d307ab8b24e"
+uuid = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
+version = "0.19.5"
 
 [[deps.Dates]]
 deps = ["Printf"]
@@ -30,6 +36,11 @@ version = "1.14.3"
 [[deps.Mmap]]
 uuid = "a63ad114-7e13-5084-954f-fe012c677804"
 version = "1.11.0"
+
+[[deps.OrderedCollections]]
+git-tree-sha1 = "94ba93778373a53bfd5a0caaf7d809c445292ff4"
+uuid = "bac558e1-5e72-5ebc-8fee-abe8a469f55d"
+version = "1.8.2"
 
 [[deps.Parsers]]
 deps = ["Dates", "PrecompileTools", "UUIDs"]
