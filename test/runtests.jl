@@ -8,6 +8,7 @@ using Test
     include("osm_tests.jl")
     include("substrate_tests.jl")
     include("scenic_tests.jl")
+    include("scenic_field_tests.jl")
     include("graph_tests.jl")
     include("spatial_tests.jl")
     include("profiles_tests.jl")
