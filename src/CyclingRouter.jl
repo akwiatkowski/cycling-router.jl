@@ -39,6 +39,10 @@ include("graph.jl")
 #   serialize.jl : flat binary graph files + mmap load-back, integrated with the store
 include("serialize.jl")
 
+# Phase 5 — task runtime.
+#   runtime.jl   : state / estimate(time,cache) / data-on-disk + build orchestration
+include("runtime.jl")
+
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
        write_meta, read_meta, status, scan, ensure_artifact, default_store_root, SCHEMA_VERSION
@@ -51,5 +55,7 @@ export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_
        HW_BRIDLEWAY, HW_STEPS, HW_OTHER, highway_class, edge_directions
 export haversine, quantize, dequantize, QUANT_SCALE
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
+export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
+       format_bytes, format_duration
 
 end # module CyclingRouter

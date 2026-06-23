@@ -8,4 +8,5 @@ using Test
     include("substrate_tests.jl")
     include("graph_tests.jl")
     include("serialize_tests.jl")
+    include("runtime_tests.jl")
 end
