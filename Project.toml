@@ -1,9 +1,21 @@
 name = "CyclingRouter"
 uuid = "5b3d5a76-bb7e-445b-bf58-6dce35952b55"
-authors = ["Aleksander Kwiatkowski <bobikx@poczta.fm>"]
 version = "0.1.0"
+authors = ["Aleksander Kwiatkowski <bobikx@poczta.fm>"]
+
+[deps]
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+Unicode = "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"
 
 [compat]
+Dates = "1.11.0"
+JSON3 = "1.14.3"
+Printf = "1.11.0"
+SHA = "0.7.0"
+Unicode = "1.11.0"
 julia = "1.10"
 
 [extras]

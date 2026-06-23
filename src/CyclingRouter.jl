@@ -17,14 +17,14 @@ License: AGPL-3.0-or-later.
 """
 module CyclingRouter
 
-# Phase 0 scaffold: no public surface yet.
-# The region model and versioned artifact store arrive in Phase 1.
+# Phase 1 — the spine.
+#   geo.jl       : Coord / BBox / Region geographic primitives
+#   artifacts.jl : versioned, content-addressed artifact store + state surface
+include("geo.jl")
+include("artifacts.jl")
 
-"""
-    greet() -> String
-
-Smoke-test marker proving the package loads. Replaced by the real API in Phase 1.
-"""
-greet() = "CyclingRouter.jl — Phase 0 scaffold (artifact-build tool)"
+export Coord, BBox, Region, slug
+export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
+       write_meta, read_meta, status, scan, default_store_root, SCHEMA_VERSION
 
 end # module CyclingRouter
