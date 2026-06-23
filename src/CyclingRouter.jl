@@ -31,6 +31,10 @@ include("osm.jl")
 include("substrate.jl")
 include("ingest.jl")
 
+# Phase 7 — scenic layer.
+#   scenic.jl    : extract nature areas + scenic POIs (the raster's raw material)
+include("scenic.jl")
+
 # Phase 3 — contracted base-cost CSR road graph.
 #   graph.jl     : RoadGraph + build_graph + HighwayClass + smoke-test routing
 include("graph.jl")
@@ -65,6 +69,8 @@ export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
 export OSMNode, OSMWay, parse_opl, opl_decode
 export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
 export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION
+export scenic_features, ScenicPoint, is_nature_area, parse_features,
+       SCENIC_FILTER, SCENIC_FILTER_VERSION
 export RoadGraph, build_graph, n_edges, nodecoord, edge_geometry, nearest_node, shortest_path_length
 export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_RESIDENTIAL,
        HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,
