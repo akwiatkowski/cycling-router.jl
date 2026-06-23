@@ -39,14 +39,22 @@ function _reconstruct(g::RoadGraph, came_from, came_edge, src::Int, dst::Int, co
 end
 
 """
-    astar(g, profile, src, dst) -> Union{PathResult,Nothing}
+    astar(g, profile, src, dst; scenic=nothing, adventurousness=0, diversity_w=1, quiet_w=1) -> Union{PathResult,Nothing}
 
-Least-profile-cost path between node indices `src` and `dst`, or `nothing` if unreachable (e.g.
-the profile forbids every connecting edge). `src == dst` yields a trivial zero-length result.
+Least-cost path between node indices `src` and `dst`, or `nothing` if unreachable. Cost is the
+profile edge cost, optionally multiplied by a SCENIC PENALTY when `scenic` (a `ScenicIngredients`)
+and `adventurousness>0` are given: `1 + adventurousness·boring`, where `boring` blends low
+diversity and low quietness. The penalty is ≥1 (a beautiful edge is neutral, a dull/noisy one is
+penalized), so the haversine heuristic stays admissible. `src == dst` is a trivial result.
 """
-function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer)
+function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer;
+               scenic = nothing, adventurousness::Real = 0.0,
+               diversity_w::Real = 1.0, quiet_w::Real = 1.0)
     (1 <= src <= g.n_nodes && 1 <= dst <= g.n_nodes) || throw(BoundsError(g, (src, dst)))
     src == dst && return PathResult([Int(src)], Int[], 0.0, 0.0)
+
+    use_scenic = scenic !== nothing && adventurousness > 0
+    wsum = diversity_w + quiet_w
 
     tlat, tlon = dequantize(g.lat[dst]), dequantize(g.lon[dst])
     h(v) = haversine(dequantize(g.lat[v]), dequantize(g.lon[v]), tlat, tlon)
@@ -69,6 +77,11 @@ function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer)
             closed[v] && continue
             c = edge_cost(profile, g.length_m[e], g.hwclass[e], g.surface[e])
             isinf(c) && continue                    # forbidden by profile
+            if use_scenic
+                boring = (diversity_w * (1.0 - scenic.diversity[e]) +
+                          quiet_w * (1.0 - scenic.quiet[e])) / wsum
+                c *= 1.0 + adventurousness * boring
+            end
             tentative = gscore[u] + c
             if tentative < gscore[v]
                 gscore[v] = tentative
@@ -82,10 +95,11 @@ function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer)
 end
 
 """
-    find_path(g, idx, profile, from::Coord, to::Coord) -> Union{PathResult,Nothing}
+    find_path(g, idx, profile, from::Coord, to::Coord; scenic=nothing, adventurousness=0, …) -> Union{PathResult,Nothing}
 
 Snap `from`/`to` to the nearest graph nodes (via the spatial index) and route between them.
+Scenic keyword args are forwarded to `astar`.
 """
-function find_path(g::RoadGraph, idx::GridIndex, profile::Profile, from::Coord, to::Coord)
-    return astar(g, profile, snap(g, idx, from), snap(g, idx, to))
+function find_path(g::RoadGraph, idx::GridIndex, profile::Profile, from::Coord, to::Coord; kwargs...)
+    return astar(g, profile, snap(g, idx, from), snap(g, idx, to); kwargs...)
 end

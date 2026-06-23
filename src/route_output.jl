@@ -18,6 +18,8 @@ struct Route
     profile::String
     surface_m::Dict{SurfaceClass,Float64}
     highway_m::Dict{HighwayClass,Float64}
+    diversity::Float64       # mean per-edge diversity along the route (NaN if no scenic data)
+    quiet::Float64           # mean per-edge quietness (NaN if no scenic data)
 end
 
 """
@@ -37,11 +39,12 @@ function route_geometry(g::RoadGraph, path::PathResult)
 end
 
 """
-    materialize_route(g, path, profile_name) -> Route
+    materialize_route(g, path, profile_name; scenic=nothing) -> Route
 
-Build the full `Route` (geometry + breakdowns) from an A* `PathResult`.
+Build the full `Route` (geometry + breakdowns) from an A* `PathResult`. If `scenic` ingredients
+are given, also report the route's mean diversity and quietness.
 """
-function materialize_route(g::RoadGraph, path::PathResult, profile_name::AbstractString)
+function materialize_route(g::RoadGraph, path::PathResult, profile_name::AbstractString; scenic = nothing)
     surface_m = Dict{SurfaceClass,Float64}()
     highway_m = Dict{HighwayClass,Float64}()
     for e in path.edges
@@ -51,19 +54,34 @@ function materialize_route(g::RoadGraph, path::PathResult, profile_name::Abstrac
         surface_m[sc] = get(surface_m, sc, 0.0) + L
         highway_m[hc] = get(highway_m, hc, 0.0) + L
     end
+    diversity = quiet = NaN
+    if scenic !== nothing && !isempty(path.edges)
+        sd = sq = 0.0
+        for e in path.edges
+            sd += scenic.diversity[e]
+            sq += scenic.quiet[e]
+        end
+        diversity = sd / length(path.edges)
+        quiet = sq / length(path.edges)
+    end
     return Route(route_geometry(g, path), path.length_m, path.cost, String(profile_name),
-                 surface_m, highway_m)
+                 surface_m, highway_m, diversity, quiet)
 end
 
 """
-    find_route(g, idx, profile, from::Coord, to::Coord) -> Union{Route,Nothing}
+    find_route(g, idx, profile, from, to; scenic=nothing, adventurousness=0, …) -> Union{Route,Nothing}
 
-End-to-end: snap → A* → materialize. `nothing` if no route exists under the profile.
+End-to-end: snap → A* (optionally scenic-weighted) → materialize. `nothing` if no route exists.
+Scenic keyword args are forwarded to the router; if `scenic` is given the result reports mean
+diversity/quietness.
 """
-function find_route(g::RoadGraph, idx::GridIndex, p::Profile, from::Coord, to::Coord)
-    path = find_path(g, idx, p, from, to)
+function find_route(g::RoadGraph, idx::GridIndex, p::Profile, from::Coord, to::Coord;
+                    scenic = nothing, adventurousness::Real = 0.0,
+                    diversity_w::Real = 1.0, quiet_w::Real = 1.0)
+    path = find_path(g, idx, p, from, to; scenic = scenic, adventurousness = adventurousness,
+                     diversity_w = diversity_w, quiet_w = quiet_w)
     path === nothing && return nothing
-    return materialize_route(g, path, p.name)
+    return materialize_route(g, path, p.name; scenic = scenic)
 end
 
 _xml_escape(s) = replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&apos;")

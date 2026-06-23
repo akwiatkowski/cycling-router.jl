@@ -18,8 +18,10 @@ COMMANDS:
   estimate <name> <minlat> <minlon> <maxlat> <maxlon>          preview time + disk cost
   build    <name> <minlat> <minlon> <maxlat> <maxlon> [--force]  build (or reuse) the graph
   state    <name> <minlat> <minlon> <maxlat> <maxlon>          show artifact state
-  route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f]
+  scenic   <name> <minlat> <minlon> <maxlat> <maxlon>          build scenic ingredients (needs graph)
+  route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]
                                                                route A→B on a built graph → GPX
+                                                               -a/--adventurousness 0..1 (needs scenic)
   data                                                          inventory the store
   help                                                          this message
 
@@ -79,35 +81,62 @@ function _cmd_build(rest)
     return 0
 end
 
+function _cmd_scenic(rest)
+    region = _parse_region(rest)
+    pbf = _pbf_path()
+    isfile(pbf) || (println(stderr, "source PBF not found: $pbf (set \$LLM_OSM)"); return 1)
+    region_state(default_store_root(), region; source_pbf = pbf).valid ||
+        (println(stderr, "graph not built for $(region.name) — run `build` first"); return 1)
+    println("Building scenic ingredients for $(region.name)…")
+    r = build_region_scenic(default_store_root(), region; source_pbf = pbf)
+    println(r.built ? "✓ built → $(r.dir)" : "✓ already built (cache hit) → $(r.dir)")
+    return 0
+end
+
 function _cmd_route(rest)
     out = nothing
+    adv = 0.0
     args = String[]
     i = 1
     while i <= length(rest)
         if rest[i] == "--out" && i < length(rest)
             out = rest[i+1]; i += 2
+        elseif (rest[i] == "--adventurousness" || rest[i] == "-a") && i < length(rest)
+            adv = parse(Float64, rest[i+1]); i += 2
         else
             push!(args, rest[i]); i += 1
         end
     end
-    length(args) >= 10 || error("expected: route <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f]")
+    length(args) >= 10 || error("expected: route <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]")
     region = _parse_region(args[1:5])
     p = profile(args[6])
     f = parse.(Float64, args[7:10])
     from, to = Coord(f[1], f[2]), Coord(f[3], f[4])
+    root = default_store_root()
+    pbf = _pbf_path()
 
-    st = region_state(default_store_root(), region; source_pbf = _pbf_path())
-    st.valid || (println(stderr, "graph not built for $(region.name) — run `build` first"); return 1)
-
-    g = load_graph(default_store_root(), graph_spec(region; source_pbf = _pbf_path()))
+    region_state(root, region; source_pbf = pbf).valid ||
+        (println(stderr, "graph not built for $(region.name) — run `build` first"); return 1)
+    g = load_graph(root, graph_spec(region; source_pbf = pbf))
     idx = build_grid_index(g)
-    r = find_route(g, idx, p, from, to)
+
+    scenic = nothing
+    if adv > 0
+        ghash = version_hash(graph_spec(region; source_pbf = pbf))
+        status(root, scenic_spec(region; source_pbf = pbf, graph_hash = ghash)).valid ||
+            (println(stderr, "no scenic artifact for $(region.name) — run `scenic` first"); return 1)
+        scenic = load_region_scenic(root, region; source_pbf = pbf)
+    end
+
+    r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv)
     r === nothing && (println(stderr, "no route found under profile '$(p.name)'"); return 1)
 
-    outfile = out === nothing ? "$(slug(region))-$(p.name).gpx" : out
-    write_gpx(outfile, r; name = "$(region.name) ($(p.name))")
+    suffix = adv > 0 ? "-adv$(adv)" : ""
+    outfile = out === nothing ? "$(slug(region))-$(p.name)$suffix.gpx" : out
+    write_gpx(outfile, r; name = "$(region.name) ($(p.name), adv=$adv)")
     km = round(r.length_m / 1000, digits = 2)
-    println("route [$(p.name)]: $km km, $(length(r.coords)) points → $outfile")
+    println("route [$(p.name), adv=$adv]: $km km, $(length(r.coords)) points → $outfile")
+    isnan(r.diversity) || println("  diversity=$(round(r.diversity, digits=2))  quietness=$(round(r.quiet, digits=2))")
     for (sc, m) in sort(collect(r.surface_m), by = x -> -x[2])
         pct = round(Int, 100 * m / r.length_m)
         println("  $(rpad(string(sc), 12)) $(round(m/1000, digits=2)) km  ($pct%)")
@@ -141,6 +170,7 @@ function cli_main(args = ARGS)
         cmd == "estimate" && return _cmd_estimate(rest)
         cmd == "state" && return _cmd_state(rest)
         cmd == "build" && return _cmd_build(rest)
+        cmd == "scenic" && return _cmd_scenic(rest)
         cmd == "route" && return _cmd_route(rest)
         cmd in ("data", "list") && return _cmd_data(rest)
         println(stderr, "unknown command: $cmd\n")

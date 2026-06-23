@@ -53,4 +53,24 @@ const NEUTRAL = Profile("neutral", Dict{CyclingRouter.HighwayClass,Float64}(),
         r = find_path(g, idx, NEUTRAL, a, b)
         @test r !== nothing && r.nodes[1] == 1 && r.nodes[end] == g.n_nodes
     end
+
+    @testset "scenic weighting (penalty ≥1, scales with adventurousness)" begin
+        m = n_edges(g)
+        allnice = ScenicIngredients(ones(Float32, m), ones(Float32, m))
+        allboring = ScenicIngredients(zeros(Float32, m), zeros(Float32, m))
+        r0 = astar(g, NEUTRAL, 1, g.n_nodes)
+        # everything scenic → penalty 1 → unchanged cost
+        rn = astar(g, NEUTRAL, 1, g.n_nodes; scenic=allnice, adventurousness=1.0)
+        @test rn.cost ≈ r0.cost
+        # everything boring → penalty (1+adv) everywhere → cost scales, path unchanged
+        rb = astar(g, NEUTRAL, 1, g.n_nodes; scenic=allboring, adventurousness=1.0)
+        @test rb.cost ≈ 2 * r0.cost rtol=1e-5
+        # adv=0 ignores scenic entirely
+        @test astar(g, NEUTRAL, 1, g.n_nodes; scenic=allboring, adventurousness=0.0).cost ≈ r0.cost
+
+        # materialize reports mean diversity/quiet when scenic given, NaN otherwise
+        route = materialize_route(g, r0, "neutral"; scenic=allnice)
+        @test route.diversity == 1.0 && route.quiet == 1.0
+        @test isnan(materialize_route(g, r0, "neutral").diversity)
+    end
 end
