@@ -9,4 +9,5 @@ using Test
     include("graph_tests.jl")
     include("serialize_tests.jl")
     include("runtime_tests.jl")
+    include("cli_tests.jl")
 end

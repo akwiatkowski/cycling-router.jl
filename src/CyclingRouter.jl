@@ -41,7 +41,9 @@ include("serialize.jl")
 
 # Phase 5 — task runtime.
 #   runtime.jl   : state / estimate(time,cache) / data-on-disk + build orchestration
+#   cli.jl       : synchronous command-line driver (bin/cycling-router.jl)
 include("runtime.jl")
+include("cli.jl")
 
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
@@ -56,6 +58,6 @@ export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_
 export haversine, quantize, dequantize, QUANT_SCALE
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
-       format_bytes, format_duration
+       format_bytes, format_duration, cli_main
 
 end # module CyclingRouter
