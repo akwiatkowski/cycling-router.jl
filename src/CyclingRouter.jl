@@ -37,7 +37,9 @@ include("graph.jl")
 
 # Phase 6 — routing.
 #   spatial.jl   : uniform-grid nearest-node index for snapping
+#   profiles.jl  : riding-style profiles → query-time edge cost (forbid + penalize)
 include("spatial.jl")
+include("profiles.jl")
 
 # Phase 4 — serialization.
 #   serialize.jl : flat binary graph files + mmap load-back, integrated with the store
@@ -65,6 +67,8 @@ export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_
        HW_BRIDLEWAY, HW_STEPS, HW_OTHER, highway_class, edge_directions
 export haversine, quantize, dequantize, QUANT_SCALE
 export GridIndex, build_grid_index, snap
+export Profile, edge_cost, profile, PROFILES,
+       PROFILE_ROAD, PROFILE_GRAVEL, PROFILE_MTB, PROFILE_HIKE, PROFILE_TREKKING
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
        format_bytes, format_duration, cli_main
