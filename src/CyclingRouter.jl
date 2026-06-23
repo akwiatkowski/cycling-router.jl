@@ -42,8 +42,12 @@ include("serialize.jl")
 # Phase 5 — task runtime.
 #   runtime.jl   : state / estimate(time,cache) / data-on-disk + build orchestration
 #   cli.jl       : synchronous command-line driver (bin/cycling-router.jl)
+#   jobs.jl      : async job manager (queue + worker) for multiple/background tasks
+#   server.jl    : Oxygen HTTP API over the runtime + job manager
 include("runtime.jl")
 include("cli.jl")
+include("jobs.jl")
+include("server.jl")
 
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
@@ -59,5 +63,8 @@ export haversine, quantize, dequantize, QUANT_SCALE
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
        format_bytes, format_duration, cli_main
+export JobManager, Job, JobStatus, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_FAILED,
+       submit!, start!, job_status, all_jobs, await_idle, job_dict
+export route, serve_api, stop_api, register_routes!
 
 end # module CyclingRouter

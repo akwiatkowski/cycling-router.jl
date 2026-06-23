@@ -10,4 +10,6 @@ using Test
     include("serialize_tests.jl")
     include("runtime_tests.jl")
     include("cli_tests.jl")
+    include("jobs_tests.jl")
+    include("server_tests.jl")
 end
