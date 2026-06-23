@@ -1,0 +1,10 @@
+# This file is machine-generated - editing it directly is not advised
+
+julia_version = "1.12.6"
+manifest_format = "2.0"
+project_hash = "d8665e12a33c4b00a2f146bfbaf8c26001bcbd92"
+
+[[deps.CyclingRouter]]
+path = "."
+uuid = "5b3d5a76-bb7e-445b-bf58-6dce35952b55"
+version = "0.1.0"

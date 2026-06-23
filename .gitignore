@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Julia build/coverage artifacts
+/docs/build/
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+
+# Local scratch (real build artifacts live under $LLM_OUTPUT, never in the repo)
+/tmp/
+/scratch/
+
+# NOTE: Manifest.toml is intentionally committed — this is an application, so we pin the
+# exact dependency set for reproducible builds.
