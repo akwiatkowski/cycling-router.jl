@@ -39,9 +39,11 @@ include("graph.jl")
 #   spatial.jl   : uniform-grid nearest-node index for snapping
 #   profiles.jl  : riding-style profiles → query-time edge cost (forbid + penalize)
 #   router.jl    : A* over the graph with a profile (the actual routing)
+#   route_output.jl : materialize a path into geometry + breakdowns + GPX
 include("spatial.jl")
 include("profiles.jl")
 include("router.jl")
+include("route_output.jl")
 
 # Phase 4 — serialization.
 #   serialize.jl : flat binary graph files + mmap load-back, integrated with the store
@@ -72,6 +74,7 @@ export GridIndex, build_grid_index, snap
 export Profile, edge_cost, profile, PROFILES,
        PROFILE_ROAD, PROFILE_GRAVEL, PROFILE_MTB, PROFILE_HIKE, PROFILE_TREKKING
 export PathResult, astar, find_path
+export Route, route_geometry, materialize_route, find_route, to_gpx, write_gpx
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
        format_bytes, format_duration, cli_main

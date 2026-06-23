@@ -18,8 +18,12 @@ COMMANDS:
   estimate <name> <minlat> <minlon> <maxlat> <maxlon>          preview time + disk cost
   build    <name> <minlat> <minlon> <maxlat> <maxlon> [--force]  build (or reuse) the graph
   state    <name> <minlat> <minlon> <maxlat> <maxlon>          show artifact state
+  route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f]
+                                                               route A→B on a built graph → GPX
   data                                                          inventory the store
   help                                                          this message
+
+PROFILES: road, gravel, mtb, hike, trekking
 
 ENV:
   LLM_OSM               dir holding poland-latest.osm.pbf (required for build/estimate)
@@ -75,6 +79,42 @@ function _cmd_build(rest)
     return 0
 end
 
+function _cmd_route(rest)
+    out = nothing
+    args = String[]
+    i = 1
+    while i <= length(rest)
+        if rest[i] == "--out" && i < length(rest)
+            out = rest[i+1]; i += 2
+        else
+            push!(args, rest[i]); i += 1
+        end
+    end
+    length(args) >= 10 || error("expected: route <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f]")
+    region = _parse_region(args[1:5])
+    p = profile(args[6])
+    f = parse.(Float64, args[7:10])
+    from, to = Coord(f[1], f[2]), Coord(f[3], f[4])
+
+    st = region_state(default_store_root(), region; source_pbf = _pbf_path())
+    st.valid || (println(stderr, "graph not built for $(region.name) — run `build` first"); return 1)
+
+    g = load_graph(default_store_root(), graph_spec(region; source_pbf = _pbf_path()))
+    idx = build_grid_index(g)
+    r = find_route(g, idx, p, from, to)
+    r === nothing && (println(stderr, "no route found under profile '$(p.name)'"); return 1)
+
+    outfile = out === nothing ? "$(slug(region))-$(p.name).gpx" : out
+    write_gpx(outfile, r; name = "$(region.name) ($(p.name))")
+    km = round(r.length_m / 1000, digits = 2)
+    println("route [$(p.name)]: $km km, $(length(r.coords)) points → $outfile")
+    for (sc, m) in sort(collect(r.surface_m), by = x -> -x[2])
+        pct = round(Int, 100 * m / r.length_m)
+        println("  $(rpad(string(sc), 12)) $(round(m/1000, digits=2)) km  ($pct%)")
+    end
+    return 0
+end
+
 function _cmd_data(_rest)
     d = data_on_disk(default_store_root())
     println("Store: $(default_store_root())")
@@ -101,6 +141,7 @@ function cli_main(args = ARGS)
         cmd == "estimate" && return _cmd_estimate(rest)
         cmd == "state" && return _cmd_state(rest)
         cmd == "build" && return _cmd_build(rest)
+        cmd == "route" && return _cmd_route(rest)
         cmd in ("data", "list") && return _cmd_data(rest)
         println(stderr, "unknown command: $cmd\n")
         print(_USAGE)
