@@ -71,9 +71,11 @@ export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
 export OSMNode, OSMWay, parse_opl, opl_decode
 export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
 export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION
-export scenic_features, ScenicPoint, is_nature_area, parse_features,
+export scenic_features, ScenicPoint, City, parse_features, busy_road_penalty,
        SCENIC_FILTER, SCENIC_FILTER_VERSION
-export ScenicField, build_scenic_field, scenic_score
+export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, NAT_MEADOW,
+       NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, NATURE_CATEGORY_WEIGHT
+export ScalarField, DiversityField, QuietnessField, build_diversity_field, build_quietness_field, scenic_score
 export RoadGraph, build_graph, n_edges, nodecoord, edge_geometry, nearest_node, shortest_path_length
 export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_RESIDENTIAL,
        HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,
