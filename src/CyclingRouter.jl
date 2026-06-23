@@ -35,6 +35,10 @@ include("ingest.jl")
 #   graph.jl     : RoadGraph + build_graph + HighwayClass + smoke-test routing
 include("graph.jl")
 
+# Phase 6 — routing.
+#   spatial.jl   : uniform-grid nearest-node index for snapping
+include("spatial.jl")
+
 # Phase 4 — serialization.
 #   serialize.jl : flat binary graph files + mmap load-back, integrated with the store
 include("serialize.jl")
@@ -60,6 +64,7 @@ export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_
        HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,
        HW_BRIDLEWAY, HW_STEPS, HW_OTHER, highway_class, edge_directions
 export haversine, quantize, dequantize, QUANT_SCALE
+export GridIndex, build_grid_index, snap
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
        format_bytes, format_duration, cli_main

@@ -7,6 +7,7 @@ using Test
     include("osm_tests.jl")
     include("substrate_tests.jl")
     include("graph_tests.jl")
+    include("spatial_tests.jl")
     include("serialize_tests.jl")
     include("runtime_tests.jl")
     include("cli_tests.jl")
