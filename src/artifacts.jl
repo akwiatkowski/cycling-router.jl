@@ -169,6 +169,43 @@ function status(root::AbstractString, s::ArtifactSpec)
 end
 
 """
+    ensure_artifact(build!, root, spec; force=false, extra=Dict()) -> (; dir, built)
+
+Build-or-reuse: the cache-hit contract in one place. If `spec`'s artifact is already present
+and valid, return its directory WITHOUT calling `build!` (`built=false`) — the existing data is
+reused. Otherwise run `build!(dir, spec)` (which writes the payload into `dir`), then commit the
+artifact by writing `meta.json` last (`built=true`).
+
+`meta.json` is the *commit marker*: it is written only after `build!` returns successfully, so a
+crashed/partial build (payload present, no meta) is seen as invalid and rebuilt next time rather
+than mistaken for a complete artifact. `build!` may return a `Dict` of extra meta fields (sizes,
+counts) to merge into the provenance. `force=true` rebuilds even on a hit.
+
+Designed for do-block use:
+
+```julia
+ensure_artifact(root, spec) do dir, spec
+    write(joinpath(dir, "graph.bin"), serialize(graph))
+    Dict("node_count" => graph.n_nodes)
+end
+```
+"""
+function ensure_artifact(build!, root::AbstractString, spec::ArtifactSpec;
+                         force::Bool = false, extra::AbstractDict = Dict{String,Any}())
+    st = status(root, spec)
+    if st.valid && !force
+        return (dir = st.dir, built = false)   # cache hit — reuse, do not render again
+    end
+    dir = artifact_dir(root, spec)
+    mkpath(dir)
+    built_extra = build!(dir, spec)            # write payload; meta is NOT yet present
+    meta_extra = Dict{String,Any}(extra)
+    built_extra isa AbstractDict && merge!(meta_extra, Dict{String,Any}(built_extra))
+    write_meta(root, spec; extra = meta_extra) # commit: meta written last
+    return (dir = dir, built = true)
+end
+
+"""
     scan(root=default_store_root()) -> Vector{<:NamedTuple}
 
 Inventory every artifact under `root` (one entry per `meta.json` found), with its directory,

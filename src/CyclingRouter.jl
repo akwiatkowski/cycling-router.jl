@@ -37,7 +37,7 @@ include("graph.jl")
 
 export Coord, BBox, Region, slug
 export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
-       write_meta, read_meta, status, scan, default_store_root, SCHEMA_VERSION
+       write_meta, read_meta, status, scan, ensure_artifact, default_store_root, SCHEMA_VERSION
 export OSMNode, OSMWay, parse_opl, opl_decode
 export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
 export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION

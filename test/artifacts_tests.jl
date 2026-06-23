@@ -83,6 +83,85 @@ region() = Region("Wielkopolska", BBox(52.0, 16.0, 53.0, 17.0))
         end
     end
 
+    @testset "ensure_artifact: built once, reused on next cache check" begin
+        with_fake_pbf() do pbf
+            mktempdir() do root
+                spec = ArtifactSpec(region(), :graph; source_pbf=pbf, osmium_filter="highway-v1")
+                builds = Ref(0)
+                # build! records each invocation and writes a payload file
+                build! = (dir, s) -> begin
+                    builds[] += 1
+                    write(joinpath(dir, "graph.bin"), "payload-for-$(version_hash(s))")
+                    Dict("payload_bytes" => 7)
+                end
+
+                # 1) first check → cache MISS → build runs once, artifact committed
+                r1 = ensure_artifact(build!, root, spec)
+                @test r1.built
+                @test builds[] == 1
+                @test isfile(joinpath(r1.dir, "graph.bin"))
+                @test isfile(joinpath(r1.dir, "meta.json"))   # commit marker present
+
+                # 2) second check, same spec → cache HIT → build does NOT run again
+                r2 = ensure_artifact(build!, root, spec)
+                @test !r2.built
+                @test builds[] == 1                            # not re-rendered
+                @test r2.dir == r1.dir                         # same artifact reused
+
+                # 3) force=true rebuilds even on a hit
+                r3 = ensure_artifact(build!, root, spec; force=true)
+                @test r3.built && builds[] == 2 && r3.dir == r1.dir
+
+                # 4) changed input (filter) → different hash → separate artifact, builds again
+                spec2 = ArtifactSpec(region(), :graph; source_pbf=pbf, osmium_filter="highway-v2")
+                r4 = ensure_artifact(build!, root, spec2)
+                @test r4.built && builds[] == 3 && r4.dir != r1.dir
+                # the original is still a hit — independent areas don't re-render each other
+                @test !ensure_artifact(build!, root, spec).built && builds[] == 3
+            end
+        end
+    end
+
+    @testset "ensure_artifact: partial build (no commit marker) is rebuilt, not reused" begin
+        with_fake_pbf() do pbf
+            mktempdir() do root
+                spec = ArtifactSpec(region(), :graph; source_pbf=pbf, osmium_filter="highway-v1")
+                # simulate a crashed build: payload written but meta.json never committed
+                dir = artifact_dir(root, spec)
+                mkpath(dir)
+                write(joinpath(dir, "graph.bin"), "half-written")
+                @test !status(root, spec).valid               # no meta → invalid
+
+                builds = Ref(0)
+                r = ensure_artifact((d, s) -> (builds[] += 1; nothing), root, spec)
+                @test r.built && builds[] == 1                 # rebuilt rather than reused
+                @test status(root, spec).valid                 # now committed
+            end
+        end
+    end
+
+    @testset "two areas are cached independently" begin
+        with_fake_pbf() do pbf
+            mktempdir() do root
+                wlkp = ArtifactSpec(Region("Wielkopolska", BBox(51.7, 15.8, 53.7, 18.6)), :graph;
+                                    source_pbf=pbf, osmium_filter="highway-v1")
+                mazo = ArtifactSpec(Region("Mazowsze", BBox(51.5, 20.5, 52.5, 21.5)), :graph;
+                                    source_pbf=pbf, osmium_filter="highway-v1")
+                builds = Ref(0)
+                build! = (d, s) -> (builds[] += 1; nothing)
+
+                ensure_artifact(build!, root, wlkp)            # build area A
+                ensure_artifact(build!, root, mazo)            # build area B
+                @test builds[] == 2
+                # rechecking A reuses A and leaves B untouched
+                @test !ensure_artifact(build!, root, wlkp).built
+                @test !ensure_artifact(build!, root, mazo).built
+                @test builds[] == 2
+                @test length(scan(root)) == 2
+            end
+        end
+    end
+
     @testset "stale schema version is present but invalid" begin
         with_fake_pbf() do pbf
             mktempdir() do root
