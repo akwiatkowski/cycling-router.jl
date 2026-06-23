@@ -1,6 +1,6 @@
 # Contracted base-cost road graph (CSR).
 #
-# This is the heart of the build tool and the part the Go generator got wrong. Two ideas:
+# This is the heart of the build tool and the part the Go generator got wrong. Three ideas:
 #
 #  1. CONTRACTION. The Go graph stored every OSM shape point as a node (10–20× bloat). Here a
 #     node survives only if it is a *junction* — shared by >1 way, or a way endpoint, or a
@@ -12,11 +12,16 @@
 #     (road bike hates gravel; cyclists avoid main roads; hikers don't care) is applied at
 #     query time from these enums — never baked into the stored graph.
 #
-# Coordinates are quantized to Int32 at 1e-6° (~11 cm), plenty for cycling. Edge *length* is
-# computed from the original Float64 coords (haversine) BEFORE quantizing, so quantization
-# never degrades distances.
+#  3. GEOMETRY DEDUP. A two-way street is two directed edges that share one physical polyline.
+#     Geometry is therefore stored once per *undirected segment*; each directed edge references
+#     a segment id + a `reversed` flag. The hot per-edge scalars (length, classes) stay inline
+#     for the A* loop; only the cold, bulky geometry is shared. This is also what keeps the
+#     resident topology small (geometry is the bulk and can be mmap'd separately, Phase 4).
+#
+# Coordinates are quantized to Int32 at 1e-6° (~11 cm). Edge *length* is computed from the
+# original Float64 coords (haversine) BEFORE quantizing, so quantization never degrades distances.
 
-using DataStructures: PriorityQueue, dequeue!, peek
+using DataStructures: PriorityQueue
 
 # Mean Earth radius (IUGG), meters — used for haversine edge lengths.
 const EARTH_RADIUS_M = 6_371_008.8
@@ -97,67 +102,99 @@ end
 """
 Contracted road graph in CSR (compressed sparse row) form — flat arrays, directed edges.
 
-For node `i` (1-based), its outgoing edges are the slots `offsets[i] : offsets[i+1]-1`; slot
-`e` goes to `targets[e]` with base cost `length_m[e]` and ingredients `hwclass[e]`,`surface[e]`.
-Each edge's polyline geometry (including both endpoints) is `geom_*[geom_offsets[e]:geom_offsets[e+1]-1]`.
-All coordinates are quantized Int32 at `QUANT_SCALE`.
+Node `i` (1-based) has outgoing edges in slots `offsets[i] : offsets[i+1]-1`; edge slot `e`
+goes to `targets[e]` with base cost `length_m[e]` and ingredients `hwclass[e]`, `surface[e]`.
+
+Geometry is deduped per undirected segment: edge `e` uses segment `geom_seg[e]`, traversed in
+reverse iff `geom_rev[e]`. Segment `s`'s polyline points (both endpoints included) are
+`seg_lat/seg_lon[seg_offsets[s] : seg_offsets[s+1]-1]`. All coordinates are quantized Int32.
+
+Hot path (A*) touches only `offsets/targets/length_m`; geometry is cold (final route only).
 """
 struct RoadGraph
     n_nodes::Int
     lat::Vector{Int32}
     lon::Vector{Int32}
+    # CSR directed edges
     offsets::Vector{Int32}        # n_nodes + 1
     targets::Vector{Int32}        # n_edges
     length_m::Vector{Float32}     # n_edges (base cost)
     hwclass::Vector{UInt8}        # n_edges (HighwayClass ordinal)
     surface::Vector{UInt8}        # n_edges (SurfaceClass ordinal)
-    geom_offsets::Vector{Int32}   # n_edges + 1
-    geom_lat::Vector{Int32}
-    geom_lon::Vector{Int32}
+    geom_seg::Vector{Int32}       # n_edges → segment id (1-based)
+    geom_rev::Vector{Bool}        # n_edges → traverse segment geometry reversed?
+    # geometry table — one entry per undirected segment (the bulk, cold data)
+    n_segs::Int
+    seg_offsets::Vector{Int32}    # n_segs + 1
+    seg_lat::Vector{Int32}
+    seg_lon::Vector{Int32}
 end
 
 n_edges(g::RoadGraph) = length(g.targets)
 nodecoord(g::RoadGraph, i::Integer) = Coord(dequantize(g.lat[i]), dequantize(g.lon[i]))
 
-# Intermediate directed edge produced during the build, before CSR packing.
-struct BuildEdge
-    u::Int64                      # source junction (OSM node id)
-    v::Int64                      # target junction (OSM node id)
+"""
+    edge_geometry(g, e) -> Vector{Coord}
+
+The polyline of directed edge `e` in travel order (segment geometry, reversed if `geom_rev[e]`).
+Used to materialize a chosen route — not touched during search.
+"""
+function edge_geometry(g::RoadGraph, e::Integer)
+    s = g.geom_seg[e]
+    rng = g.seg_offsets[s]:(g.seg_offsets[s+1] - 1)
+    pts = [Coord(dequantize(g.seg_lat[i]), dequantize(g.seg_lon[i])) for i in rng]
+    return g.geom_rev[e] ? reverse(pts) : pts
+end
+
+# --- intermediate build types (before CSR packing) -----------------------------------------
+struct BuildSeg
+    u::Int64                      # endpoint junction (OSM node id), geometry in u→v order
+    v::Int64
     length_m::Float64
     hwclass::UInt8
     surface::UInt8
-    geom::Vector{Tuple{Int32,Int32}}  # quantized (lat, lon), u → v order
+    glat::Vector{Int32}
+    glon::Vector{Int32}
+end
+
+struct BuildDirEdge
+    src::Int64
+    dst::Int64
+    seg::Int                      # index into the seg list
+    rev::Bool
+    length_m::Float64
+    hwclass::UInt8
+    surface::UInt8
 end
 
 """
-    build_graph(nodes, ways; quant_scale=QUANT_SCALE) -> RoadGraph
+    build_graph(nodes, ways) -> RoadGraph
 
 Build the contracted base-cost graph from parsed OSM. Steps: keep rideable ways → find junctions
-→ contract degree-2 chains into geometry-carrying edges → keep the largest connected component →
-pack into CSR. Only `length_m` is a cost; highway/surface classes ride along as ingredients.
+→ contract degree-2 chains into geometry-carrying segments + directed edges → keep the largest
+connected component → pack into CSR with deduped segment geometry.
 """
 function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
     nodemap = Dict{Int64,OSMNode}(n.id => n for n in nodes)
     rways = OSMWay[w for w in ways if rideable(w.tags) && length(w.refs) >= 2]
 
-    # --- 1. junctions: a node is kept if shared by >1 way, or a way endpoint --------------
+    # --- 1. junctions: kept if shared by >1 way, or a way endpoint ------------------------
     usage = Dict{Int64,Int}()
     endpoints = Set{Int64}()
     for w in rways
         for r in w.refs
             usage[r] = get(usage, r, 0) + 1
         end
-        push!(endpoints, w.refs[1])
-        push!(endpoints, w.refs[end])
+        push!(endpoints, w.refs[1], w.refs[end])
     end
     isjunction(id) = get(usage, id, 0) >= 2 || id in endpoints
 
-    # --- 2. contract each way into junction-to-junction edges -----------------------------
-    edges = BuildEdge[]
+    # --- 2. contract each way into segments (geometry once) + directed edges --------------
+    segs = BuildSeg[]
+    dedges = BuildDirEdge[]
     for w in rways
         refs = w.refs
-        # Skip ways with any node clipped away at the region boundary (incomplete geometry).
-        all(haskey(nodemap, r) for r in refs) || continue
+        all(haskey(nodemap, r) for r in refs) || continue   # skip ways clipped at the boundary
         hw = UInt8(Int(highway_class(w.tags)))
         surf = UInt8(Int(surface_class(w.tags)))
         fwd, bwd = edge_directions(w.tags)
@@ -165,20 +202,24 @@ function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
         seg_start = 1
         for k in 2:length(refs)
             (isjunction(refs[k]) || k == length(refs)) || continue
+            glat = Int32[]
+            glon = Int32[]
             len = 0.0
-            geom = Tuple{Int32,Int32}[]
             for j in seg_start:k
                 nd = nodemap[refs[j]]
-                push!(geom, (quantize(nd.lat), quantize(nd.lon)))
+                push!(glat, quantize(nd.lat))
+                push!(glon, quantize(nd.lon))
                 if j > seg_start
                     p = nodemap[refs[j-1]]
                     len += haversine(p.lat, p.lon, nd.lat, nd.lon)
                 end
             end
             u, v = refs[seg_start], refs[k]
-            if u != v && len > 0          # drop degenerate zero-length / self segments
-                fwd && push!(edges, BuildEdge(u, v, len, hw, surf, geom))
-                bwd && push!(edges, BuildEdge(v, u, len, hw, surf, reverse(geom)))
+            if u != v && len > 0
+                push!(segs, BuildSeg(u, v, len, hw, surf, glat, glon))
+                sid = length(segs)
+                fwd && push!(dedges, BuildDirEdge(u, v, sid, false, len, hw, surf))
+                bwd && push!(dedges, BuildDirEdge(v, u, sid, true, len, hw, surf))
             end
             seg_start = k
         end
@@ -186,8 +227,8 @@ function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
 
     # --- 3. dense node indexing -----------------------------------------------------------
     idset = Set{Int64}()
-    for e in edges
-        push!(idset, e.u, e.v)
+    for e in dedges
+        push!(idset, e.src, e.dst)
     end
     jids = sort!(collect(idset))
     idx = Dict{Int64,Int}(id => i for (i, id) in enumerate(jids))
@@ -196,7 +237,7 @@ function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
     parent = collect(1:length(jids))
     function find(x)
         while parent[x] != x
-            parent[x] = parent[parent[x]]   # path halving
+            parent[x] = parent[parent[x]]
             x = parent[x]
         end
         return x
@@ -205,38 +246,54 @@ function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
         ra, rb = find(a), find(b)
         ra != rb && (parent[ra] = rb)
     end
-    for e in edges
-        union!(idx[e.u], idx[e.v])
+    for e in dedges
+        union!(idx[e.src], idx[e.dst])
     end
     compsize = Dict{Int,Int}()
     for i in 1:length(jids)
         r = find(i)
         compsize[r] = get(compsize, r, 0) + 1
     end
-    keep_root = isempty(compsize) ? 0 : argmax(compsize)   # root of the largest component
+    keep_root = isempty(compsize) ? 0 : argmax(compsize)
 
-    # Re-index kept nodes into a compact 1..V range.
-    kept = Int[]
-    for i in 1:length(jids)
-        find(i) == keep_root && push!(kept, i)
-    end
-    newidx = Dict{Int,Int}(old => new for (new, old) in enumerate(kept))
-    n_nodes = length(kept)
+    kept_nodes = Int[i for i in 1:length(jids) if find(i) == keep_root]
+    newidx = Dict{Int,Int}(old => new for (new, old) in enumerate(kept_nodes))
+    n_nodes = length(kept_nodes)
 
     lat = Vector{Int32}(undef, n_nodes)
     lon = Vector{Int32}(undef, n_nodes)
-    for (new, old) in enumerate(kept)
+    for (new, old) in enumerate(kept_nodes)
         nd = nodemap[jids[old]]
         lat[new] = quantize(nd.lat)
         lon[new] = quantize(nd.lon)
     end
 
-    # --- 5. pack directed edges into CSR, grouped by source -------------------------------
-    kept_edges = [e for e in edges if find(idx[e.u]) == keep_root]
-    # bucket edges by new source index to build the offsets array
+    # --- 5. re-index segments referenced by kept edges, build geometry CSR ----------------
+    kept_edges = BuildDirEdge[e for e in dedges if find(idx[e.src]) == keep_root]
+    segmap = Dict{Int,Int}()                       # old seg id → new (1-based, in first-seen order)
+    for e in kept_edges
+        haskey(segmap, e.seg) || (segmap[e.seg] = length(segmap) + 1)
+    end
+    n_segs = length(segmap)
+    seg_order = Vector{Int}(undef, n_segs)         # new seg id → old seg id
+    for (old, new) in segmap
+        seg_order[new] = old
+    end
+    seg_offsets = Vector{Int32}(undef, n_segs + 1)
+    seg_offsets[1] = 1
+    seg_lat = Int32[]
+    seg_lon = Int32[]
+    for s in 1:n_segs
+        bs = segs[seg_order[s]]
+        append!(seg_lat, bs.glat)
+        append!(seg_lon, bs.glon)
+        seg_offsets[s+1] = seg_offsets[s] + length(bs.glat)
+    end
+
+    # --- 6. pack directed edges into CSR, grouped by source -------------------------------
     by_src = [Int[] for _ in 1:n_nodes]
     for (ei, e) in enumerate(kept_edges)
-        push!(by_src[newidx[idx[e.u]]], ei)
+        push!(by_src[newidx[idx[e.src]]], ei)
     end
 
     m = length(kept_edges)
@@ -245,32 +302,27 @@ function build_graph(nodes::Vector{OSMNode}, ways::Vector{OSMWay})
     length_m = Vector{Float32}(undef, m)
     hwclass = Vector{UInt8}(undef, m)
     surface = Vector{UInt8}(undef, m)
-    geom_offsets = Vector{Int32}(undef, m + 1)
-    geom_lat = Int32[]
-    geom_lon = Int32[]
+    geom_seg = Vector{Int32}(undef, m)
+    geom_rev = Vector{Bool}(undef, m)
 
     offsets[1] = 1
-    geom_offsets[1] = 1
     slot = 1
     for s in 1:n_nodes
         for ei in by_src[s]
             e = kept_edges[ei]
-            targets[slot] = newidx[idx[e.v]]
+            targets[slot] = newidx[idx[e.dst]]
             length_m[slot] = Float32(e.length_m)
             hwclass[slot] = e.hwclass
             surface[slot] = e.surface
-            for (qlat, qlon) in e.geom
-                push!(geom_lat, qlat)
-                push!(geom_lon, qlon)
-            end
-            geom_offsets[slot+1] = geom_offsets[slot] + length(e.geom)
+            geom_seg[slot] = segmap[e.seg]
+            geom_rev[slot] = e.rev
             slot += 1
         end
         offsets[s+1] = slot
     end
 
     return RoadGraph(n_nodes, lat, lon, offsets, targets, length_m, hwclass, surface,
-                     geom_offsets, geom_lat, geom_lon)
+                     geom_seg, geom_rev, n_segs, seg_offsets, seg_lat, seg_lon)
 end
 
 """
@@ -303,7 +355,7 @@ function shortest_path_length(g::RoadGraph, src::Integer, dst::Integer)
     pq = PriorityQueue{Int,Float32}()
     pq[src] = 0f0
     while !isempty(pq)
-        u = dequeue!(pq)
+        u = popfirst!(pq).first        # min-priority key (DataStructures ≥0.19 API)
         u == dst && return dist[u]
         for e in g.offsets[u]:(g.offsets[u+1]-1)
             v = g.targets[e]

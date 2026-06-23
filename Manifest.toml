@@ -2,10 +2,10 @@
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "3c4af7649e29b31301b9aa10f452d5d91ecc175e"
+project_hash = "458ef78696901f1c7575c3726b8a3564490794c1"
 
 [[deps.CyclingRouter]]
-deps = ["Dates", "JSON3", "Printf", "SHA", "Unicode"]
+deps = ["DataStructures", "Dates", "JSON3", "Printf", "SHA", "Unicode"]
 path = "."
 uuid = "5b3d5a76-bb7e-445b-bf58-6dce35952b55"
 version = "0.1.0"

@@ -27,8 +27,13 @@ way(id, refs; tags=Dict("highway"=>"residential")) =
         g = build_graph(nodes, ways)
         @test g.n_nodes == 2             # only endpoints 1 and 5 survive
         @test n_edges(g) == 2            # bidirectional residential → fwd + bwd
-        # each edge keeps the full 5-point polyline as geometry
-        @test g.geom_offsets[2] - g.geom_offsets[1] == 5
+        # geometry deduped: ONE segment shared by both directed edges, opposite reversal
+        @test g.n_segs == 1
+        @test g.seg_offsets[2] - g.seg_offsets[1] == 5   # full 5-point polyline, stored once
+        @test g.geom_seg[1] == g.geom_seg[2]
+        @test g.geom_rev[1] != g.geom_rev[2]
+        @test length(edge_geometry(g, 1)) == 5
+        @test reverse(edge_geometry(g, 1)) == edge_geometry(g, 2)   # fwd is bwd reversed
         # length matches the haversine sum over the original points
         expected = sum(haversine(nodes[k].lat, nodes[k].lon, nodes[k+1].lat, nodes[k+1].lon)
                        for k in 1:4)
