@@ -2,6 +2,7 @@ using CyclingRouter
 using Test
 
 @testset "CyclingRouter.jl" begin
+    include("grid_graph.jl")     # shared fixture for spatial/router tests
     include("geo_tests.jl")
     include("artifacts_tests.jl")
     include("osm_tests.jl")
@@ -9,6 +10,7 @@ using Test
     include("graph_tests.jl")
     include("spatial_tests.jl")
     include("profiles_tests.jl")
+    include("router_tests.jl")
     include("serialize_tests.jl")
     include("runtime_tests.jl")
     include("cli_tests.jl")

@@ -1,26 +1,6 @@
 using CyclingRouter
 using Test
 
-# A small grid-shaped road network so there are many nodes spread over an area.
-function grid_graph(; rows=8, cols=8, lat0=52.0, lon0=16.0, step=0.002)
-    nodes = OSMNode[]
-    id(r, c) = Int64((r-1)*cols + c)
-    for r in 1:rows, c in 1:cols
-        push!(nodes, OSMNode(id(r, c), lon0 + (c-1)*step, lat0 + (r-1)*step))
-    end
-    ways = OSMWay[]
-    wid = 0
-    for r in 1:rows, c in 1:cols-1            # horizontal segments
-        wid += 1
-        push!(ways, OSMWay(Int64(wid), [id(r, c), id(r, c+1)], Dict("highway"=>"residential")))
-    end
-    for r in 1:rows-1, c in 1:cols            # vertical segments
-        wid += 1
-        push!(ways, OSMWay(Int64(wid), [id(r, c), id(r+1, c)], Dict("highway"=>"residential")))
-    end
-    return build_graph(nodes, ways)
-end
-
 @testset "spatial" begin
     g = grid_graph()
     idx = build_grid_index(g; cell_m = 150.0)
