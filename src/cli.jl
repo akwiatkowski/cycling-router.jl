@@ -22,7 +22,7 @@ COMMANDS:
   route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]
                                                                route A→B on a built graph → GPX
                                                                -a/--adventurousness 0..1 (needs scenic)
-  preview  [port]                                              launch the interactive map (default :8080)
+  preview  [port]                                              launch the interactive map (default :9137)
   data                                                          inventory the store
   help                                                          this message
 
@@ -146,7 +146,7 @@ function _cmd_route(rest)
 end
 
 function _cmd_preview(rest)
-    port = isempty(rest) ? 8080 : parse(Int, rest[1])
+    port = isempty(rest) ? 9137 : parse(Int, rest[1])    # fixed 9xxx default; override with an arg
     pbf = _pbf_path()
     isfile(pbf) || (println(stderr, "source PBF not found: $pbf (set \$LLM_OSM)"); return 1)
     mgr = preview_manager(default_store_root(), pbf)

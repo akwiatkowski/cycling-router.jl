@@ -26,31 +26,27 @@ end
         @test endswith(format_duration(7200), "h")
     end
 
-    @testset "estimate uses seed when store is empty, calibrates when not" begin
+    @testset "estimate: fixed+linear time, area-linear bytes (calibrates on actuals)" begin
         with_fake_pbf_rt() do pbf
             mktempdir() do root
                 region = Region("Wielkopolska", BBox(51.7, 15.8, 53.7, 18.6))
 
-                e_seed = estimate_build(root, region)
-                @test !e_seed.calibrated
-                @test e_seed.seconds > 0 && e_seed.bytes > 0
-                @test e_seed.area_km2 ≈ area_km2(region.bbox)
+                e = estimate_build(root, region)
+                @test !e.calibrated                              # empty store → seed bytes
+                @test e.area_km2 ≈ area_km2(region.bbox)
+                @test e.seconds ≈ CyclingRouter.GRAPH_FIXED_S + e.area_km2 * CyclingRouter.GRAPH_RATE_S_PER_KM2
+                @test e.bytes == round(Int, e.area_km2 * CyclingRouter.SEED_BYTES_PER_KM2)
 
-                # seed estimate equals area × seed constants
-                @test e_seed.bytes == round(Int, e_seed.area_km2 * CyclingRouter.SEED_BYTES_PER_KM2)
-
-                # write a recorded actual: tiny area, known time/bytes → moves the calibration
-                rec_region = Region("Recorded", BBox(52.0, 16.0, 52.1, 16.1))
-                spec = graph_spec(rec_region; source_pbf = pbf)
-                write_meta(root, spec; extra = Dict(
-                    "area_km2" => 100.0, "build_seconds" => 50.0))
-                # add a payload byte so dir_bytes > 0
+                # a recorded graph artifact → the bytes estimate calibrates
+                rec = Region("Recorded", BBox(52.0, 16.0, 52.1, 16.1))
+                spec = graph_spec(rec; source_pbf = pbf)
+                write_meta(root, spec; extra = Dict("area_km2" => 100.0, "build_seconds" => 50.0))
                 write(joinpath(CyclingRouter.artifact_dir(root, spec), "graph.bin"), "x"^1000)
+                @test estimate_build(root, region).calibrated
 
-                e_cal = estimate_build(root, region)
-                @test e_cal.calibrated
-                # calibrated s/km² = 50/100 = 0.5 → seconds = area × 0.5
-                @test e_cal.seconds ≈ e_cal.area_km2 * 0.5 rtol=1e-6
+                f = estimate_full(root, region)
+                @test f.total_seconds ≈ f.graph_seconds + f.scenic_seconds
+                @test f.scenic_seconds > f.graph_seconds         # scenic carries the larger fixed cost
             end
         end
     end

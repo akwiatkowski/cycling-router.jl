@@ -10,7 +10,7 @@ region_params() = Dict("name"=>"Poznań", "minlat"=>"52.30", "minlon"=>"16.78",
 function stub_mgr(root)
     pbf = joinpath(root, "fake.osm.pbf")
     write(pbf, "fake pbf for mtime")
-    return JobManager(root, pbf; build_fn = r -> (built=true, seconds=0.0, dir="d"))
+    return JobManager(root, pbf; build_fn = (r, _report) -> (built=true, seconds=0.0, dir="d"))
 end
 
 @testset "server route dispatch" begin

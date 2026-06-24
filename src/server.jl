@@ -34,6 +34,7 @@ const PREVIEW_HTML = raw"""<!DOCTYPE html>
   <h3>1. Area</h3>
   <div class="row"><input id="name" value="preview" size="14"> <button id="process">Process this view</button></div>
   <div id="status">Pan/zoom to your area, then Process.</div>
+  <div id="estimate" style="font-size:12px;color:#666;margin-top:4px"></div>
   <h3>2. Scenic field</h3>
   <div class="row">
     <button data-layer="diversity">Diversity</button>
@@ -68,18 +69,31 @@ function regionParams(){const b=map.getBounds();return {name:$('name').value||'p
   minlat:b.getSouth(),minlon:b.getWest(),maxlat:b.getNorth(),maxlon:b.getEast()};}
 function qs(o){return Object.entries(o).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');}
 
+async function refreshEstimate(){
+  try{const r=await fetch('/estimate?'+qs(regionParams()));if(!r.ok)return;const e=await r.json();
+    $('estimate').textContent='view ≈ '+e.area_km2+' km² · est ~'+e.seconds+'s to process ('+Math.round(e.bytes/1e6)+' MB)'+(e.calibrated?'':' [seed est]');
+  }catch(_){}}
+map.on('moveend',refreshEstimate); map.on('load',refreshEstimate);
+
+function renderJob(id,j){
+  let s='job #'+id+': '+j.status;
+  if(j.stage&&j.status==='running') s+='\n▸ '+j.stage;
+  if(j.elapsed!==undefined){s+='\n'+j.elapsed+'s elapsed';if(j.est_seconds)s+=' / ~'+j.est_seconds+'s est';}
+  if(j.log&&j.log.length) s+='\n'+j.log.map(l=>'  '+Math.round(l.t)+'s · '+l.stage).join('\n');
+  return s;
+}
 $('process').onclick=async()=>{
   region=regionParams();
-  status('Submitting build for current view…');
+  status('Submitting…');
   const r=await fetch('/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(region)});
-  const {id}=await r.json();
-  status('Processing job #'+id+' (graph + scenic, ~30s)…');
+  const {id,est_seconds}=await r.json();
+  status('Processing job #'+id+'  (~'+est_seconds+'s estimated)…');
   const poll=setInterval(async()=>{
     const j=await(await fetch('/jobs/'+id)).json();
-    status('job #'+id+': '+j.status);
-    if(j.status==='done'){clearInterval(poll);status('Area ready ✓ — toggle a field or route A→B.');}
-    if(j.status==='failed'){clearInterval(poll);status('FAILED: '+(j.error||''));}
-  },1500);
+    if(j.status==='done'){clearInterval(poll);status(renderJob(id,j)+'\n✓ ready — toggle a field or route A→B.');}
+    else if(j.status==='failed'){clearInterval(poll);status(renderJob(id,j)+'\nFAILED: '+(j.error||''));}
+    else status(renderJob(id,j));
+  },1200);
 };
 
 document.querySelectorAll('[data-layer]').forEach(btn=>btn.onclick=async()=>{
@@ -184,8 +198,11 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
             return (200, JSON3.write(Dict("count" => d.count, "bytes" => d.bytes,
                                           "human" => format_bytes(d.bytes))))
         elseif method == "GET" && path == "/estimate"
-            e = estimate_build(mgr.root, _region_from_params(params))
-            return (200, JSON3.write(Dict("area_km2" => e.area_km2, "seconds" => e.seconds,
+            e = estimate_full(mgr.root, _region_from_params(params))
+            return (200, JSON3.write(Dict("area_km2" => round(e.area_km2, digits = 1),
+                                          "seconds" => round(e.total_seconds, digits = 1),
+                                          "graph_seconds" => round(e.graph_seconds, digits = 1),
+                                          "scenic_seconds" => round(e.scenic_seconds, digits = 1),
                                           "bytes" => e.bytes, "calibrated" => e.calibrated)))
         elseif method == "GET" && path == "/state"
             st = region_state(mgr.root, _region_from_params(params); source_pbf = mgr.source_pbf)
@@ -193,8 +210,10 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
                                           "bytes" => st.bytes, "hash" => st.hash)))
         elseif method == "POST" && path == "/jobs"
             region = _region_from_params(params)
-            id = submit!(mgr, region; label = region.name)
-            return (202, JSON3.write(Dict("id" => id, "status" => "queued")))
+            est = estimate_full(mgr.root, region)
+            id = submit!(mgr, region; label = region.name, est_seconds = est.total_seconds)
+            return (202, JSON3.write(Dict("id" => id, "status" => "queued",
+                                          "est_seconds" => round(est.total_seconds, digits = 1))))
         elseif method == "GET" && path == "/jobs"
             return (200, JSON3.write([job_dict(j) for j in all_jobs(mgr)]))
         elseif method == "GET" && startswith(path, "/jobs/")
@@ -282,7 +301,8 @@ A JobManager whose jobs build the FULL area artifact (graph + scenic). The previ
 "process area" submits these. Pair with `serve_api` to run the interactive map.
 """
 preview_manager(root::AbstractString, source_pbf::AbstractString) =
-    JobManager(root, source_pbf; build_fn = region -> build_region_full(root, region; source_pbf = source_pbf))
+    JobManager(root, source_pbf;
+               build_fn = (region, report) -> build_region_full(root, region; source_pbf = source_pbf, report = report))
 
 """
     serve_api(mgr; host=\"127.0.0.1\", port=8080, async=true)

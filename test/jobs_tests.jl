@@ -5,7 +5,7 @@ using Test
     @testset "queue drains; multiple tasks run to completion in order" begin
         done = Int[]
         mgr = JobManager("/tmp/store", "/tmp/pbf";
-                         build_fn = payload -> (push!(done, payload); (built=true, seconds=0.0, dir="d$payload")))
+                         build_fn = (payload, _report) -> (push!(done, payload); (built=true, seconds=0.0, dir="d$payload")))
         start!(mgr)
         ids = [submit!(mgr, k; label="task-$k") for k in 1:5]
         @test await_idle(mgr; timeout=10)
@@ -16,7 +16,7 @@ using Test
 
     @testset "a throwing job is marked FAILED, others still run" begin
         mgr = JobManager("/tmp/store", "/tmp/pbf";
-                         build_fn = payload -> payload == :boom ? error("kaboom") : (built=true, seconds=0.0, dir="ok"))
+                         build_fn = (payload, _report) -> payload == :boom ? error("kaboom") : (built=true, seconds=0.0, dir="ok"))
         start!(mgr)
         good1 = submit!(mgr, :ok)
         bad = submit!(mgr, :boom)
@@ -30,7 +30,7 @@ using Test
     end
 
     @testset "submit returns immediately (async)" begin
-        mgr = JobManager("/tmp/store", "/tmp/pbf"; build_fn = _ -> (sleep(0.05); (built=true, seconds=0.05, dir="x")))
+        mgr = JobManager("/tmp/store", "/tmp/pbf"; build_fn = (_, _r) -> (sleep(0.05); (built=true, seconds=0.05, dir="x")))
         start!(mgr)
         id = submit!(mgr, :x)
         # not started worker yields, but the call returned without waiting for the 50ms build

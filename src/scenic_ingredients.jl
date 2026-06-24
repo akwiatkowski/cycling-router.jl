@@ -112,13 +112,17 @@ Requires the graph to already be built.
 """
 function build_region_scenic(root::AbstractString, region::Region;
                              source_pbf::AbstractString, force::Bool = false,
-                             workdir::AbstractString = mktempdir())
+                             workdir::AbstractString = mktempdir(),
+                             report::Function = (_) -> nothing)
     gspec = graph_spec(region; source_pbf = source_pbf)
     status(root, gspec).valid || error("graph not built for $(region.name) — build it first")
     g = load_graph(root, gspec)
     sspec = scenic_spec(region; source_pbf = source_pbf, graph_hash = version_hash(gspec))
+    a = area_km2(region.bbox)
+    t0 = time()
 
     r = ensure_artifact(root, sspec; force = force) do dir, _spec
+        report("extract scenic features (nature/cities/roads)")
         ing = ingest(region; source_pbf = source_pbf, workdir = workdir)
         nmap = Dict{Int64,OSMNode}(n.id => n for n in ing.nodes)
         busy = Tuple{Float64,Coord}[]
@@ -131,11 +135,15 @@ function build_region_scenic(root::AbstractString, region::Region;
             end
         end
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
+        report("build diversity + quietness fields")
         divf = build_diversity_field(region.bbox, feat.nature)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
+        report("sample per-edge scenic ingredients")
         dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))
         dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)
         dims["field_quiet"] = _write_field(dir, "field_quiet.f32", qf)
+        dims["area_km2"] = round(a, digits = 2)
+        dims["build_seconds"] = round(time() - t0, digits = 2)
         dims
     end
     return (spec = sspec, dir = r.dir, built = r.built)
@@ -148,9 +156,12 @@ Build everything for an area: the graph, then the scenic ingredients (+ field ra
 preview's "process area" action runs this. Returns both build results.
 """
 function build_region_full(root::AbstractString, region::Region;
-                           source_pbf::AbstractString, force::Bool = false)
-    g = build_region_graph(root, region; source_pbf = source_pbf, force = force)
-    s = build_region_scenic(root, region; source_pbf = source_pbf, force = force)
+                           source_pbf::AbstractString, force::Bool = false,
+                           report::Function = (_) -> nothing)
+    g = build_region_graph(root, region; source_pbf = source_pbf, force = force,
+                           report = s -> report("graph — $s"))
+    s = build_region_scenic(root, region; source_pbf = source_pbf, force = force,
+                            report = st -> report("scenic — $st"))
     return (graph = g, scenic = s, built = g.built || s.built)
 end
 

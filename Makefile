@@ -2,7 +2,7 @@
 # Julia is always invoked through mise (project convention).
 
 JULIA := mise exec -- julia --project=.
-PORT  ?= 8080
+PORT  ?=          # empty → the CLI picks a random 9xxx port; override with PORT=9123
 
 .PHONY: help instantiate test preview repl
 

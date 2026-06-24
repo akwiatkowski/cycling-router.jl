@@ -17,8 +17,15 @@ const KM_PER_DEGREE = 111.32
 
 # Seed cost constants, measured on the Poznań box (~486 km², ~11 s end-to-end, ~15.2 MB) on
 # 2026-06-23. Used only until the store has real builds to calibrate from.
-const SEED_SECONDS_PER_KM2 = 11.0 / 486
+# Build TIME is dominated by FIXED cost — osmium scans the whole Poland PBF on every clip,
+# roughly independent of bbox — plus a small area-proportional term. (Measured: a 73 km² box and
+# a 486 km² box both took ~10 s graph / ~20 s scenic.) Disk grows with area.
+const GRAPH_FIXED_S = 9.0
+const GRAPH_RATE_S_PER_KM2 = 0.004
+const SCENIC_FIXED_S = 17.0
+const SCENIC_RATE_S_PER_KM2 = 0.015
 const SEED_BYTES_PER_KM2 = 15.2e6 / 486
+const SEED_SCENIC_BYTES_PER_KM2 = 3.8e6 / 486
 
 """
     area_km2(b::BBox) -> Float64
@@ -40,33 +47,55 @@ graph_spec(region::Region; source_pbf::AbstractString) =
 region_state(root::AbstractString, region::Region; source_pbf::AbstractString) =
     status(root, graph_spec(region; source_pbf = source_pbf))
 
-# Average (seconds/km², bytes/km²) from recorded actuals in the store; seed if none yet.
-function _calibration(root::AbstractString)
+# Average (seconds/km², bytes/km²) from recorded actuals of one artifact KIND; `nothing` if none.
+function _calibration_for(root::AbstractString, kind)
     area = 0.0
     secs = 0.0
     bytes = 0
     for a in scan(root)
         m = a.meta
+        get(m, :kind, "") == String(kind) || continue
         if haskey(m, :area_km2) && haskey(m, :build_seconds) && m.area_km2 > 0
             area += m.area_km2
             secs += m.build_seconds
             bytes += a.bytes
         end
     end
-    area > 0 ? (secs / area, bytes / area, true) : (SEED_SECONDS_PER_KM2, SEED_BYTES_PER_KM2, false)
+    return area > 0 ? (secs / area, bytes / area) : nothing
+end
+
+# Bytes/km² from recorded actuals of `kind`, else the seed (+ whether it was calibrated).
+function _bytes_per_km2(root, kind, seed)
+    r = _calibration_for(root, kind)
+    return r === nothing ? (seed, false) : (r[2], true)
 end
 
 """
     estimate_build(root, region) -> (; area_km2, seconds, bytes, calibrated)
 
-Predict the time and disk cost of building `region`'s graph, BEFORE doing it. Uses recorded
-actuals from the store when available (`calibrated=true`), else seed constants from the Poznań
-measurement (`calibrated=false`).
+Predict the GRAPH build cost: time = fixed + small area term; disk = area × bytes/km² (calibrated
+from recorded graph actuals when available).
 """
 function estimate_build(root::AbstractString, region::Region)
     a = area_km2(region.bbox)
-    spkm2, bpkm2, calibrated = _calibration(root)
-    return (area_km2 = a, seconds = a * spkm2, bytes = round(Int, a * bpkm2), calibrated = calibrated)
+    bpkm2, cal = _bytes_per_km2(root, :graph, SEED_BYTES_PER_KM2)
+    return (area_km2 = a, seconds = GRAPH_FIXED_S + a * GRAPH_RATE_S_PER_KM2,
+            bytes = round(Int, a * bpkm2), calibrated = cal)
+end
+
+"""
+    estimate_full(root, region) -> (; area_km2, graph_seconds, scenic_seconds, total_seconds, bytes, calibrated)
+
+Predict the FULL area cost (graph + scenic). Time = fixed-dominated per stage; disk = area-linear.
+"""
+function estimate_full(root::AbstractString, region::Region)
+    a = area_km2(region.bbox)
+    gb, gc = _bytes_per_km2(root, :graph, SEED_BYTES_PER_KM2)
+    sb, sc = _bytes_per_km2(root, :scenic, SEED_SCENIC_BYTES_PER_KM2)
+    gsec = GRAPH_FIXED_S + a * GRAPH_RATE_S_PER_KM2
+    ssec = SCENIC_FIXED_S + a * SCENIC_RATE_S_PER_KM2
+    return (area_km2 = a, graph_seconds = gsec, scenic_seconds = ssec, total_seconds = gsec + ssec,
+            bytes = round(Int, a * (gb + sb)), calibrated = gc && sc)
 end
 
 """
@@ -89,13 +118,17 @@ calibrate against reality.
 """
 function build_region_graph(root::AbstractString, region::Region;
                             source_pbf::AbstractString, force::Bool = false,
-                            workdir::AbstractString = mktempdir())
+                            workdir::AbstractString = mktempdir(),
+                            report::Function = (_) -> nothing)
     spec = graph_spec(region; source_pbf = source_pbf)
     a = area_km2(region.bbox)
     t0 = time()
     r = ensure_artifact(root, spec; force = force) do dir, _spec
+        report("clip + parse OSM roads")
         res = ingest(region; source_pbf = source_pbf, workdir = workdir)
+        report("contract road graph")
         g = build_graph(res.nodes, res.ways)
+        report("serialize graph")
         dims = write_graph_files(dir, g)
         merge!(dims, Dict{String,Any}(
             "area_km2"      => round(a, digits = 2),

@@ -17,6 +17,9 @@ mutable struct Job
     finished::Union{Nothing,Float64}
     result::Any
     error::Union{Nothing,String}
+    stage::String                       # what's running right now
+    log::Vector{Tuple{String,Float64}}  # (stage, seconds-since-start) as stages complete
+    est_seconds::Float64                # estimated total time (NaN if unknown)
 end
 
 """
@@ -38,7 +41,7 @@ mutable struct JobManager
 end
 
 function JobManager(root::AbstractString, source_pbf::AbstractString;
-                    build_fn::Function = region -> build_region_graph(root, region; source_pbf = source_pbf),
+                    build_fn::Function = (region, report) -> build_region_graph(root, region; source_pbf = source_pbf, report = report),
                     queue_size::Int = 1024)
     return JobManager(String(root), String(source_pbf), build_fn,
                       Dict{Int,Job}(), Dict{Int,Any}(), Channel{Int}(queue_size),
@@ -49,13 +52,18 @@ function _worker_loop(mgr::JobManager)
     for id in mgr.queue
         job = lock(() -> mgr.jobs[id], mgr.lock)
         payload = lock(() -> mgr.payloads[id], mgr.lock)
-        lock(() -> (job.status = JOB_RUNNING; job.started = time()), mgr.lock)
+        lock(() -> (job.status = JOB_RUNNING; job.started = time(); job.stage = "starting"), mgr.lock)
+        # reporter the build calls at each stage → records "what's doing now" + a timed log
+        report = stage -> lock(mgr.lock) do
+            job.stage = String(stage)
+            push!(job.log, (String(stage), time() - job.started))
+        end
         try
-            res = mgr.build_fn(payload)
-            lock(() -> (job.status = JOB_DONE; job.finished = time(); job.result = res), mgr.lock)
+            res = mgr.build_fn(payload, report)
+            lock(() -> (job.status = JOB_DONE; job.finished = time(); job.result = res; job.stage = "done"), mgr.lock)
         catch err
             msg = sprint(showerror, err)
-            lock(() -> (job.status = JOB_FAILED; job.finished = time(); job.error = msg), mgr.lock)
+            lock(() -> (job.status = JOB_FAILED; job.finished = time(); job.error = msg; job.stage = "failed"), mgr.lock)
         end
     end
 end
@@ -72,11 +80,12 @@ end
 
 Enqueue a job; returns its id immediately. The worker processes it when it reaches the front.
 """
-function submit!(mgr::JobManager, payload; label::AbstractString = "job")
+function submit!(mgr::JobManager, payload; label::AbstractString = "job", est_seconds::Real = NaN)
     id = lock(mgr.lock) do
         i = mgr.next_id
         mgr.next_id += 1
-        mgr.jobs[i] = Job(i, String(label), JOB_QUEUED, time(), nothing, nothing, nothing, nothing)
+        mgr.jobs[i] = Job(i, String(label), JOB_QUEUED, time(), nothing, nothing, nothing, nothing,
+                          "queued", Tuple{String,Float64}[], Float64(est_seconds))
         mgr.payloads[i] = payload
         i
     end
@@ -112,13 +121,21 @@ status_label(s::JobStatus) = lowercase(replace(string(s), "JOB_" => ""))
 "Serialize a job to a plain Dict (for JSON responses)."
 function job_dict(j::Job)
     d = Dict{String,Any}("id" => j.id, "label" => j.label,
-                         "status" => status_label(j.status), "submitted" => j.submitted)
+                         "status" => status_label(j.status), "submitted" => j.submitted,
+                         "stage" => j.stage)
     j.started === nothing || (d["started"] = j.started)
     j.finished === nothing || (d["finished"] = j.finished)
     j.error === nothing || (d["error"] = j.error)
+    isnan(j.est_seconds) || (d["est_seconds"] = round(j.est_seconds, digits = 1))
+    # elapsed so far (running) or total (done)
+    if j.started !== nothing
+        d["elapsed"] = round((j.finished === nothing ? time() : j.finished) - j.started, digits = 1)
+    end
+    isempty(j.log) || (d["log"] = [Dict("stage" => s, "t" => round(t, digits = 1)) for (s, t) in j.log])
     if j.result !== nothing && j.result isa NamedTuple
-        d["result"] = Dict("built" => j.result.built, "seconds" => j.result.seconds,
-                           "dir" => j.result.dir)
+        d["result"] = Dict{String,Any}("built" => get(j.result, :built, nothing))
+        haskey(j.result, :dir) && (d["result"]["dir"] = j.result.dir)
+        haskey(j.result, :seconds) && (d["result"]["seconds"] = j.result.seconds)
     end
     return d
 end

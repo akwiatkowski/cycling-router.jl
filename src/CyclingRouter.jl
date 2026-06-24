@@ -95,8 +95,8 @@ export Profile, edge_cost, profile, PROFILES,
 export PathResult, astar, find_path
 export Route, route_geometry, materialize_route, find_route, to_gpx, write_gpx
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
-export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_region_graph,
-       format_bytes, format_duration, cli_main
+export area_km2, graph_spec, region_state, estimate_build, estimate_full, data_on_disk,
+       build_region_graph, format_bytes, format_duration, cli_main
 export JobManager, Job, JobStatus, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_FAILED,
        submit!, start!, job_status, all_jobs, await_idle, job_dict
 export route, serve_api, stop_api, register_routes!, preview_manager, PREVIEW_HTML
