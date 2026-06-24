@@ -8,7 +8,7 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v1"
+const SCENIC_PARAMS_VERSION = "fields-v2"   # v2: persists field rasters for the preview heatmap
 
 "Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots."
 struct ScenicIngredients
@@ -61,6 +61,37 @@ function write_scenic_files(dir::AbstractString, ing::ScenicIngredients)
                             "bytes" => sizeof(ing.diversity) + sizeof(ing.quiet))
 end
 
+# Persist a field's score raster (column-major) + its grid geometry (for the preview heatmap).
+function _write_field(dir::AbstractString, fname::AbstractString, field::ScalarField)
+    open(io -> write(io, vec(field.score)), joinpath(dir, fname), "w")
+    return Dict{String,Any}("nlat" => field.nlat, "nlon" => field.nlon,
+                            "min_lat" => field.min_lat, "min_lon" => field.min_lon,
+                            "cell_lat" => field.cell_lat, "cell_lon" => field.cell_lon,
+                            "cell_m" => field.cell_m)
+end
+
+"""
+    load_scenic_field(root, region; source_pbf, layer) -> NamedTuple
+
+Load a persisted scenic field raster (`layer = :diversity | :quiet`) for the preview: grid
+geometry + the (mmap'd, column-major) score vector. Errors if the scenic artifact is missing.
+"""
+function load_scenic_field(root::AbstractString, region::Region; source_pbf::AbstractString, layer::Symbol)
+    gspec = graph_spec(region; source_pbf = source_pbf)
+    sspec = scenic_spec(region; source_pbf = source_pbf, graph_hash = version_hash(gspec))
+    st = status(root, sspec)
+    st.valid || error("no scenic artifact for $(region.name) — build it first")
+    meta = read_meta(joinpath(st.dir, "meta.json"))
+    key = layer === :quiet ? :field_quiet : :field_diversity
+    fname = layer === :quiet ? "field_quiet.f32" : "field_diversity.f32"
+    d = meta[key]
+    n = Int(d.nlat) * Int(d.nlon)
+    scores = open(io -> Mmap.mmap(io, Vector{Float32}, n), joinpath(st.dir, fname), "r")
+    return (nlat = Int(d.nlat), nlon = Int(d.nlon), min_lat = Float64(d.min_lat),
+            min_lon = Float64(d.min_lon), cell_lat = Float64(d.cell_lat),
+            cell_lon = Float64(d.cell_lon), scores = scores)
+end
+
 "mmap the scenic ingredient arrays back from `dir`."
 function load_scenic_files(dir::AbstractString)
     d = joinpath(dir, "diversity.f32")
@@ -102,9 +133,25 @@ function build_region_scenic(root::AbstractString, region::Region;
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
         divf = build_diversity_field(region.bbox, feat.nature)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
-        write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))
+        dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))
+        dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)
+        dims["field_quiet"] = _write_field(dir, "field_quiet.f32", qf)
+        dims
     end
     return (spec = sspec, dir = r.dir, built = r.built)
+end
+
+"""
+    build_region_full(root, region; source_pbf, force=false) -> NamedTuple
+
+Build everything for an area: the graph, then the scenic ingredients (+ field rasters). The
+preview's "process area" action runs this. Returns both build results.
+"""
+function build_region_full(root::AbstractString, region::Region;
+                           source_pbf::AbstractString, force::Bool = false)
+    g = build_region_graph(root, region; source_pbf = source_pbf, force = force)
+    s = build_region_scenic(root, region; source_pbf = source_pbf, force = force)
+    return (graph = g, scenic = s, built = g.built || s.built)
 end
 
 """

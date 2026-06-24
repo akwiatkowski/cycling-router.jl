@@ -22,6 +22,7 @@ COMMANDS:
   route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]
                                                                route A→B on a built graph → GPX
                                                                -a/--adventurousness 0..1 (needs scenic)
+  preview  [port]                                              launch the interactive map (default :8080)
   data                                                          inventory the store
   help                                                          this message
 
@@ -144,6 +145,16 @@ function _cmd_route(rest)
     return 0
 end
 
+function _cmd_preview(rest)
+    port = isempty(rest) ? 8080 : parse(Int, rest[1])
+    pbf = _pbf_path()
+    isfile(pbf) || (println(stderr, "source PBF not found: $pbf (set \$LLM_OSM)"); return 1)
+    mgr = preview_manager(default_store_root(), pbf)
+    println("CyclingRouter preview → http://127.0.0.1:$port   (Ctrl-C to stop)")
+    serve_api(mgr; port = port, async = false)   # blocking
+    return 0
+end
+
 function _cmd_data(_rest)
     d = data_on_disk(default_store_root())
     println("Store: $(default_store_root())")
@@ -172,6 +183,7 @@ function cli_main(args = ARGS)
         cmd == "build" && return _cmd_build(rest)
         cmd == "scenic" && return _cmd_scenic(rest)
         cmd == "route" && return _cmd_route(rest)
+        cmd == "preview" && return _cmd_preview(rest)
         cmd in ("data", "list") && return _cmd_data(rest)
         println(stderr, "unknown command: $cmd\n")
         print(_USAGE)

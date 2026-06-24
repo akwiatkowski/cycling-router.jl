@@ -82,7 +82,8 @@ export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, 
        NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, NATURE_CATEGORY_WEIGHT
 export ScalarField, DiversityField, QuietnessField, build_diversity_field, build_quietness_field, scenic_score
 export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
-       load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION
+       load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION,
+       build_region_full, load_scenic_field
 export RoadGraph, build_graph, n_edges, nodecoord, edge_geometry, nearest_node, shortest_path_length
 export HighwayClass, HW_PRIMARY, HW_SECONDARY, HW_TERTIARY, HW_UNCLASSIFIED, HW_RESIDENTIAL,
        HW_LIVING_STREET, HW_SERVICE, HW_TRACK, HW_PATH, HW_CYCLEWAY, HW_FOOTWAY, HW_PEDESTRIAN,
@@ -98,6 +99,6 @@ export area_km2, graph_spec, region_state, estimate_build, data_on_disk, build_r
        format_bytes, format_duration, cli_main
 export JobManager, Job, JobStatus, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_FAILED,
        submit!, start!, job_status, all_jobs, await_idle, job_dict
-export route, serve_api, stop_api, register_routes!
+export route, serve_api, stop_api, register_routes!, preview_manager, PREVIEW_HTML
 
 end # module CyclingRouter
