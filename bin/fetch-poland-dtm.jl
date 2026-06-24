@@ -1,0 +1,102 @@
+#!/usr/bin/env julia
+#
+# Bulk-prefetch the GUGiK NMT bare-earth DTM for ALL of Poland into the per-region cache.
+#
+#   mise exec -- julia --project=. bin/fetch-poland-dtm.jl
+#
+# This warms the DTM cache (`$LLM_INPUT/geo/dtm/`) so later per-region scenic builds are
+# instant. It walks a fixed grid of chunks over Poland and calls `fetch_region_dtm` on each —
+# which fetches native-1 m WCS tiles (concurrently), downsamples to `resolution_m`, and stores
+# a compact gzipped Int16-decimeter grid.
+#
+# ⚠️  SCALE: the WCS only serves native 1 m, throttled to ~1 MB/s/connection (~3 MB/s aggregate).
+#     Poland is ~312,000 km² × ~4.2 MB/km² of 1 m source ≈ **1.3 TB to transfer** (we keep only
+#     the ~1 GB downsampled result). At ~3 MB/s that is a **multi-day** download. It is fully
+#     RESUME-SAFE: re-run any time — already-cached chunks are skipped instantly. Consider a
+#     bulk GUGiK file download instead if you truly need all of Poland.
+#
+# Knobs (env):
+#   DTM_CHUNK_DEG   chunk size in degrees (default 0.10 ≈ 8×11 km, ~25 native tiles/chunk)
+#   DTM_RES_M       output resolution in meters (default DTM_DEFAULT_RESOLUTION_M = 10)
+#   DTM_BBOX        "minlat,minlon,maxlat,maxlon" to prefetch a sub-area instead of all Poland
+
+using CyclingRouter
+using Printf
+const M = CyclingRouter
+
+# Poland bounding box (WGS84), generous enough to cover the whole country. The grid will include
+# chunks over sea / neighbouring countries with no NMT coverage — those fail fast and are skipped.
+const POLAND = BBox(49.00, 14.07, 54.84, 24.15)
+
+parse_bbox(s) = (p = parse.(Float64, split(s, ",")); BBox(p[1], p[2], p[3], p[4]))
+
+const AREA  = haskey(ENV, "DTM_BBOX") ? parse_bbox(ENV["DTM_BBOX"]) : POLAND
+const STEP  = parse(Float64, get(ENV, "DTM_CHUNK_DEG", "0.10"))
+const RES_M = parse(Float64, get(ENV, "DTM_RES_M", string(DTM_DEFAULT_RESOLUTION_M)))
+
+# Enumerate chunk bboxes snapped to a global STEP grid, so chunk keys are stable across runs
+# (a resumed run hits the exact same cache files).
+function chunk_bboxes(b::BBox, step::Float64)
+    out = BBox[]
+    lat = floor(b.min_lat / step) * step
+    while lat < b.max_lat - 1e-9
+        lon = floor(b.min_lon / step) * step
+        while lon < b.max_lon - 1e-9
+            push!(out, BBox(lat, lon, lat + step, lon + step))
+            lon += step
+        end
+        lat += step
+    end
+    return out
+end
+
+function main()
+    chunks = chunk_bboxes(AREA, STEP)
+    n = length(chunks)
+    total_km2 = sum(area_km2(c) for c in chunks)
+    est_transfer = round(Int, total_km2 * 4.2e6)        # ~4.2 MB/km² of native-1 m source transfer
+
+    println("GUGiK NMT prefetch")
+    println("  area      : $(round(AREA.min_lat,digits=2)),$(round(AREA.min_lon,digits=2)) → " *
+            "$(round(AREA.max_lat,digits=2)),$(round(AREA.max_lon,digits=2))")
+    println("  chunks    : $n × $(STEP)°   (~$(round(Int, total_km2)) km², $(RES_M) m output)")
+    println("  cache dir : $(dtm_cache_dir())")
+    println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 1 m source at ~3 MB/s " *
+            "(≈ $(M.format_duration(est_transfer / 3e6))). Resume-safe — Ctrl-C any time.")
+    println(repeat("─", 72))
+
+    t0 = time()
+    done = failed = cached = 0
+    bytes = 0
+    km2_built = 0.0
+    fetch_time = 0.0
+    fetched = 0
+
+    for (i, c) in enumerate(chunks)
+        tchunk = @elapsed try
+            p = fetch_region_dtm(c; resolution_m = RES_M)
+            bytes += filesize(p)
+            km2_built += area_km2(c)
+            done += 1
+        catch e
+            failed += 1
+            @warn "chunk $i skipped" bbox = c err = sprint(showerror, e)
+        end
+        was_cached = tchunk < 1.0                        # resume hit returns near-instantly
+        was_cached ? (cached += 1) : (fetched += 1; fetch_time += tchunk)
+
+        # Predicted total final cache size: extrapolate bytes/km² from what we've built so far.
+        pred = km2_built > 0 ? round(Int, bytes / km2_built * total_km2) : 0
+        # ETA from the average cost of an actually-fetched chunk (cached ones are ~free).
+        eta = fetched > 0 ? fetch_time / fetched * (n - i) : 0.0
+        @printf("[%4d/%d %5.1f%%] ok=%d cached=%d fail=%d  cache=%s  pred-total≈%s  elapsed=%s  eta=%s\n",
+                i, n, 100i / n, done, cached, failed, M.format_bytes(bytes),
+                M.format_bytes(pred), M.format_duration(time() - t0), M.format_duration(eta))
+    end
+
+    println(repeat("─", 72))
+    @printf("DONE: %d built (%d from cache), %d failed — %s on disk in %s\n",
+            done, cached, failed, M.format_bytes(bytes), M.format_duration(time() - t0))
+end
+
+main()

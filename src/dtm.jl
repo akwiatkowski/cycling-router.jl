@@ -16,6 +16,10 @@ const DTM_DEFAULT_RESOLUTION_M = 10.0                # 10 m = bare-earth quality
 # single huge native-1 m GetCoverage is rejected — so we fetch native 1 m in small TILES and
 # downsample locally. ~0.02° ≈ 2.2 km ≈ 5 Mpx/tile, within the proven-good request size.
 const DTM_TILE_DEG = 0.02
+# The WCS throttles each connection to ~1 MB/s (measured), but aggregate throughput scales
+# near-linearly with concurrent connections up to ~6 (≈3 MB/s, where real bandwidth caps it).
+# So we fetch tiles concurrently. 6 = near-max throughput while staying polite to the server.
+const DTM_FETCH_CONCURRENCY = 6
 # Stored as Int16 DECIMETERS (elevation × 10) → 0.1 m vertical precision. Poland's −1.8…2600 m
 # becomes −18…26000, well within Int16 (±32767), leaving −32768 free as the void sentinel.
 const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
@@ -31,13 +35,15 @@ function _to_2180(lon::Real, lat::Real)
 end
 
 """
-    fetch_region_dtm(bbox; resolution_m=10, force=false) -> String
+    fetch_region_dtm(bbox; resolution_m=10, force=false, tile_deg=DTM_TILE_DEG) -> String
 
 Lazily download & cache the GUGiK NMT bare-earth DTM for `bbox` (WGS84). Returns the path to a
-cached Int16 GeoTIFF (WGS84, DEFLATE) at ~`resolution_m`. Reuses the cache unless `force`.
+cached gzipped raw Int16 grid (`.i16.gz`, decimeters) + `.json` geo sidecar at ~`resolution_m`.
+Reuses the cache unless `force`. Resume-safe: the gz is committed last via an atomic rename.
 
-Pipeline: 4 corners → EPSG:2180 extent → WCS `GetCoverage` with server-side `SCALEFACTOR`
-(downsample from native 1 m) → `gdalwarp` reproject to WGS84 + resample + Int16 + DEFLATE.
+Pipeline: tile the bbox at `tile_deg` → fetch each native-1 m tile via WCS `GetCoverage`
+(SUBSET only — server-side scaling is broken), `DTM_FETCH_CONCURRENCY` tiles at a time →
+`gdalwarp` downsample+reproject each to WGS84 Float32 → mosaic → ×10 → Int16 decimeters → gzip.
 """
 # Fetch ONE native-1 m tile (EPSG:2180 GeoTIFF) for a sub-bbox via WCS GetCoverage (SUBSET only).
 function _fetch_native_tile(lon1, lat1, lon2, lat2, path)
@@ -61,25 +67,29 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
 
     work = mktempdir()
     deg = resolution_m / 111_320       # target grid step in degrees
-    lowres = String[]
+    # Enumerate the native-1 m sub-tiles covering the bbox, then fetch + downsample them
+    # CONCURRENTLY (the server throttles per connection; concurrency is a near-linear multiplier).
+    tiles = NTuple{4,Float64}[]      # (lat, lon, lat2, lon2)
     lat = bbox.min_lat
     while lat < bbox.max_lat - 1e-9
         lat2 = min(lat + tile_deg, bbox.max_lat)
         lon = bbox.min_lon
         while lon < bbox.max_lon - 1e-9
-            lon2 = min(lon + tile_deg, bbox.max_lon)
-            raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", lat, lon))
-            low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", lat, lon))
-            _fetch_native_tile(lon, lat, lon2, lat2, raw)
-            # downsample 1 m → target res (average), reproject WGS84, snap to common grid (-tap).
-            # Keep Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
-            run(`gdalwarp $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Float32
-                 -dstnodata -9999 -overwrite`)
-            rm(raw; force = true)        # discard the heavy 1 m tile immediately
-            push!(lowres, low)
+            push!(tiles, (lat, lon, lat2, min(lon + tile_deg, bbox.max_lon)))
             lon += tile_deg
         end
         lat += tile_deg
+    end
+    lowres = asyncmap(tiles; ntasks = DTM_FETCH_CONCURRENCY) do (tlat, tlon, tlat2, tlon2)
+        raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", tlat, tlon))
+        low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", tlat, tlon))
+        _fetch_native_tile(tlon, tlat, tlon2, tlat2, raw)
+        # downsample 1 m → target res (average), reproject WGS84, snap to common grid (-tap).
+        # Keep Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
+        run(`gdalwarp -q $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Float32
+             -dstnodata -9999 -overwrite`)
+        rm(raw; force = true)            # discard the heavy 1 m tile immediately
+        low
     end
 
     vrt = joinpath(work, "mosaic.vrt")
@@ -98,11 +108,13 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         dm[i] = (isnan(v) || v <= -9000f0) ? Int16(-32768) : round(Int16, clamp(v * 10f0, -32760f0, 32760f0))
     end
     open(io -> write(io, dm), joinpath(work, "dm.i16"), "w")
-    run(pipeline(`gzip -9 -c $(joinpath(work, "dm.i16"))`; stdout = out))   # → compact .i16.gz cache
-    open(joinpath(dir, key * ".json"), "w") do io
+    open(joinpath(dir, key * ".json"), "w") do io       # sidecar first
         JSON3.write(io, Dict("min_lon" => gt[1], "max_lat" => gt[4], "xstep" => gt[2], "ystep" => -gt[6],
                              "nx" => nx, "ny" => ny, "resolution_m" => resolution_m, "scale" => DTM_VERTICAL_SCALE))
     end
+    tmp = out * ".tmp"
+    run(pipeline(`gzip -9 -c $(joinpath(work, "dm.i16"))`; stdout = tmp))   # → compact .i16.gz cache
+    mv(tmp, out; force = true)        # commit the gz LAST (atomic rename) ⇒ isfile(out) means complete
     rm(work; recursive = true, force = true)
     return out
 end
