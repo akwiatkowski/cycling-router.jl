@@ -17,6 +17,9 @@ License: AGPL-3.0-or-later.
 """
 module CyclingRouter
 
+# Tuning constants (documented knobs) — included first so every module can reference them.
+include("constants.jl")
+
 # Phase 1 — the spine.
 #   geo.jl       : Coord / BBox / Region geographic primitives
 #   artifacts.jl : versioned, content-addressed artifact store + state surface

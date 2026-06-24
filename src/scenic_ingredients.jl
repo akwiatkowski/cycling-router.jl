@@ -8,7 +8,7 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v3"   # v3: 50 m field rasters (4× detail) for the preview heatmap
+const SCENIC_PARAMS_VERSION = "fields-v4"   # v4: nature 50 m (precise) + quietness 100 m (coarser)
 
 "Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots."
 struct ScenicIngredients
@@ -136,9 +136,10 @@ function build_region_scenic(root::AbstractString, region::Region;
         end
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
         report("build diversity + quietness fields")
-        # 50 m cells → 4× the detail of the 100 m default (heatmap + per-edge sampling).
-        divf = build_diversity_field(region.bbox, feat.nature; cell_m = 50.0)
-        qf = build_quietness_field(region.bbox, busy, feat.cities; cell_m = 50.0)
+        # Nature precise (NATURE_FIELD_CELL_M, 50 m), quietness coarser (QUIET_FIELD_CELL_M, 100 m) —
+        # quietness varies slowly in space and the busy-road splat is cheaper on a coarse grid.
+        divf = build_diversity_field(region.bbox, feat.nature)
+        qf = build_quietness_field(region.bbox, busy, feat.cities)
         report("sample per-edge scenic ingredients")
         dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))
         dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)

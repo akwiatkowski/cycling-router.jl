@@ -12,20 +12,7 @@
 # constants (measured on the Poznań box) until real builds exist. It is density-naive (urban
 # builds heavier than rural per km²), so the estimate is a rough preview, not a promise.
 
-# 1° of latitude ≈ 111.32 km (mean); longitude scaled by cos(latitude). Good enough for areas.
-const KM_PER_DEGREE = 111.32
-
-# Seed cost constants, measured on the Poznań box (~486 km², ~11 s end-to-end, ~15.2 MB) on
-# 2026-06-23. Used only until the store has real builds to calibrate from.
-# Build TIME is dominated by FIXED cost — osmium scans the whole Poland PBF on every clip,
-# roughly independent of bbox — plus a small area-proportional term. (Measured: a 73 km² box and
-# a 486 km² box both took ~10 s graph / ~20 s scenic.) Disk grows with area.
-const GRAPH_FIXED_S = 9.0
-const GRAPH_RATE_S_PER_KM2 = 0.004
-const SCENIC_FIXED_S = 17.0
-const SCENIC_RATE_S_PER_KM2 = 0.015
-const SEED_BYTES_PER_KM2 = 15.2e6 / 486
-const SEED_SCENIC_BYTES_PER_KM2 = 3.8e6 / 486
+# KM_PER_DEGREE, the cost-model seeds, and the byte seeds are defined in constants.jl.
 
 """
     area_km2(b::BBox) -> Float64

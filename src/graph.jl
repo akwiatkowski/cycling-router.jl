@@ -23,10 +23,7 @@
 
 using DataStructures: PriorityQueue
 
-# Mean Earth radius (IUGG), meters — used for haversine edge lengths.
-const EARTH_RADIUS_M = 6_371_008.8
-# Fixed-point scale for stored coordinates: 1e-6° ≈ 11 cm at the equator.
-const QUANT_SCALE = 1_000_000
+# EARTH_RADIUS_M and QUANT_SCALE are defined in constants.jl.
 
 quantize(deg::Real)::Int32 = round(Int32, deg * QUANT_SCALE)
 dequantize(q::Integer)::Float64 = q / QUANT_SCALE

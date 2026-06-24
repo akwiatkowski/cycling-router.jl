@@ -290,7 +290,7 @@ function _route_geojson(r::Route)
 end
 
 # A scenic field as a GeoJSON FeatureCollection of (downsampled) colored cell squares.
-function _field_geojson(f; stride::Int = 3, min_score::Float64 = 0.05)
+function _field_geojson(f; stride::Int = FIELD_DISPLAY_STRIDE, min_score::Float64 = FIELD_DISPLAY_MIN_SCORE)
     feats = Vector{Any}()
     for j in 1:stride:f.nlon, i in 1:stride:f.nlat
         s = f.scores[(j - 1) * f.nlat + i]          # column-major matrix[i,j]

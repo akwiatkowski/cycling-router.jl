@@ -95,7 +95,8 @@ category (rasterize → distance transform → threshold), sum category weights,
 where water is present, and normalize by `scale`. A point near several categories scores high.
 """
 function build_diversity_field(bbox::BBox, nature::Vector{Tuple{NatureCategory,Coord}};
-                               cell_m::Real = 100.0, radius_m::Real = 800.0, scale::Real = 8.0)
+                               cell_m::Real = NATURE_FIELD_CELL_M, radius_m::Real = DIVERSITY_RADIUS_M,
+                               scale::Real = DIVERSITY_SCALE)
     min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
     ci(lat) = _cell_i(min_lat, cell_lat, nlat, lat)
     cj(lon) = _cell_j(min_lon, cell_lon, nlon, lon)
@@ -139,8 +140,9 @@ Quietness raster (1 = quiet). `busy` is `Vector{(penalty, Coord)}` from highway 
 out to `city_radius_m`. Noise = busy + city; quietness = clamp(1 − noise, 0, 1).
 """
 function build_quietness_field(bbox::BBox, busy::Vector{Tuple{Float64,Coord}}, cities::Vector{City};
-                               cell_m::Real = 100.0, busy_decay_m::Real = 700.0,
-                               city_radius_m::Real = 40_000.0, busy_w::Real = 1.0, city_w::Real = 0.3)
+                               cell_m::Real = QUIET_FIELD_CELL_M, busy_decay_m::Real = QUIET_BUSY_DECAY_M,
+                               city_radius_m::Real = QUIET_CITY_RADIUS_M, busy_w::Real = QUIET_BUSY_WEIGHT,
+                               city_w::Real = QUIET_CITY_WEIGHT)
     min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
     ci(lat) = _cell_i(min_lat, cell_lat, nlat, lat)
     cj(lon) = _cell_j(min_lon, cell_lon, nlon, lon)
