@@ -34,6 +34,7 @@ body{font-family:'Hanken Grotesk',system-ui,sans-serif;color:var(--ink);font-siz
 #map{position:absolute;inset:0 400px 0 0;background:var(--sky-pale)}
 .maplibregl-ctrl-attrib{font-size:10px}
 #panel{position:absolute;top:0;bottom:0;right:0;width:400px;overflow:auto;padding:0 20px 30px;
+  border-left:3px solid;border-image:linear-gradient(180deg,var(--sky) 0%,var(--grass) 52%,var(--wheat-deep) 100%) 1;
   background:radial-gradient(130% 55% at 100% 0,rgba(58,143,196,.12),transparent 62%),linear-gradient(180deg,var(--paper),var(--cream))}
 #panel::after{content:"";position:fixed;top:0;bottom:0;right:0;width:400px;pointer-events:none;z-index:1;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.04'/%3E%3C/svg%3E");mix-blend-mode:multiply}
@@ -157,9 +158,9 @@ details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(-
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const ATTR='© OpenStreetMap, © CARTO';
+const ATTR='© OpenStreetMap contributors';
 const style={version:8,sources:{base:{type:'raster',tileSize:256,attribution:ATTR,
-  tiles:['https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png','https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png','https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png']}},
+  tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png']}},
   layers:[{id:'base',type:'raster',source:'base'}]};
 const map=new maplibregl.Map({container:'map',style,center:[16.93,52.41],zoom:11});
 map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-left');
@@ -219,7 +220,7 @@ $('seg').querySelectorAll('button').forEach(btn=>btn.onclick=async()=>{
   map.getSource('field').setData(await res.json());
   const r=RAMPS[layer];
   map.setPaintProperty('field','fill-color',rampExpr(r.stops));
-  map.setPaintProperty('field','fill-opacity',0.55);
+  map.setPaintProperty('field','fill-opacity',0.62);
   $('ramp').style.background=rampCss(r.stops);$('lo').textContent=r.lo;$('hi').textContent=r.hi;$('legend').style.display='block';
 });
 
