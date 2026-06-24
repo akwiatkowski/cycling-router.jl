@@ -9,130 +9,260 @@ using Oxygen: @get, @post, serve, terminate
 import HTTP
 import JSON3
 
-# Interactive MapLibre preview page (served at GET /). Vanilla JS, OSM raster base tiles.
-# Workflow: pan/zoom to frame an area → "Process this view" (builds graph + scenic async) →
-# toggle the diversity/quietness heatmap → click A then B → "Route" with a profile + adventurousness.
+# Interactive MapLibre preview (served at GET /). CARTO light base, sky/grass/wheat theme,
+# Fraunces + Hanken Grotesk. Workflow: frame an area → process (graph+scenic, live progress) →
+# diversity/quietness heatmap → pick A/B → find route (profile + adventurousness) → GPX.
 const PREVIEW_HTML = raw"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>CyclingRouter preview</title>
+<html lang="en"><head><meta charset="utf-8">
+<title>CyclingRouter · scenic routes for Poland</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet"/>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-  body{margin:0;font:13px system-ui,sans-serif}
-  #map{position:absolute;top:0;bottom:0;left:0;right:320px}
-  #panel{position:absolute;top:0;bottom:0;right:0;width:320px;overflow:auto;padding:12px;box-sizing:border-box;background:#f7f7f8;border-left:1px solid #ddd}
-  h3{margin:14px 0 6px}
-  button{margin:2px 0;padding:5px 9px;cursor:pointer}
-  .row{margin:4px 0}
-  #status{font-size:12px;color:#444;white-space:pre-wrap;min-height:1.2em}
-  #stats{font-size:12px;background:#fff;border:1px solid #e0e0e0;padding:8px;border-radius:4px}
-  label{display:inline-block}
-  .a{color:#1a7f37;font-weight:bold}.b{color:#b3261e;font-weight:bold}
+:root{
+  --sky:#3a8fc4;--sky-deep:#235d86;--sky-pale:#e3f0f8;
+  --grass:#5f9a37;--grass-deep:#3d6b28;--grass-pale:#e7efd6;
+  --wheat:#e2c66f;--wheat-deep:#c39a3f;--cream:#f4eede;--paper:#fbf7ec;
+  --ink:#27331c;--ink-soft:#6c7359;--line:#e7dec7;--card:#fffdf6;
+  --shadow:0 8px 26px -12px rgba(39,51,28,.4);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:'Hanken Grotesk',system-ui,sans-serif;color:var(--ink);font-size:13.5px;-webkit-font-smoothing:antialiased}
+#map{position:absolute;inset:0 400px 0 0;background:var(--sky-pale)}
+.maplibregl-ctrl-attrib{font-size:10px}
+#panel{position:absolute;top:0;bottom:0;right:0;width:400px;overflow:auto;padding:0 20px 30px;
+  background:radial-gradient(130% 55% at 100% 0,rgba(58,143,196,.12),transparent 62%),linear-gradient(180deg,var(--paper),var(--cream))}
+#panel::after{content:"";position:fixed;top:0;bottom:0;right:0;width:400px;pointer-events:none;z-index:1;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.04'/%3E%3C/svg%3E");mix-blend-mode:multiply}
+#panel>*{position:relative;z-index:2}
+header{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:12px;padding:18px 0 14px;
+  background:linear-gradient(180deg,var(--paper) 72%,rgba(251,247,236,0))}
+.logo{width:40px;height:40px;flex:none;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(150deg,var(--sky),var(--grass));box-shadow:var(--shadow)}
+.brand h1{font-family:'Fraunces',serif;font-weight:600;font-size:21px;margin:0;line-height:1}
+.brand p{margin:3px 0 0;font-size:10.5px;color:var(--ink-soft);letter-spacing:.13em;text-transform:uppercase}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 16px;margin:12px 0;
+  box-shadow:var(--shadow);opacity:0;transform:translateY(10px);animation:rise .55s cubic-bezier(.2,.7,.2,1) forwards}
+.card:nth-of-type(1){animation-delay:.05s}.card:nth-of-type(2){animation-delay:.12s}
+.card:nth-of-type(3){animation-delay:.19s}.card:nth-of-type(4){animation-delay:.26s}
+@keyframes rise{to{opacity:1;transform:none}}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:11px}
+.num{width:24px;height:24px;border-radius:50%;flex:none;display:grid;place-items:center;color:#fff;
+  font-family:'Fraunces',serif;font-weight:600;font-size:13px;background:linear-gradient(145deg,var(--grass),var(--grass-deep))}
+.head h2{font-family:'Fraunces',serif;font-weight:600;font-size:16px;margin:0}
+.hint{color:var(--ink-soft);font-size:12px;line-height:1.45;margin:0 0 11px}
+label.fld{display:block;font-size:10.5px;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.07em;margin-bottom:5px}
+input[type=text],select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:#fff;font:inherit;color:var(--ink)}
+input[type=text]:focus,select:focus{outline:none;border-color:var(--sky);box-shadow:0 0 0 3px var(--sky-pale)}
+.btn{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;padding:11px 14px;border:0;border-radius:12px;
+  font:inherit;font-weight:600;font-size:14px;cursor:pointer;color:#fff;
+  background:linear-gradient(145deg,var(--grass),var(--grass-deep));box-shadow:0 5px 16px -7px rgba(61,107,40,.8);
+  transition:transform .12s,filter .12s}
+.btn:hover{transform:translateY(-1px);filter:brightness(1.05)}.btn:active{transform:translateY(0)}
+.btn.sky{background:linear-gradient(145deg,var(--sky),var(--sky-deep));box-shadow:0 5px 16px -7px rgba(35,93,134,.8)}
+.btn:disabled{filter:grayscale(.6);opacity:.6;cursor:wait;transform:none}
+.seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.seg button{flex:1;padding:10px 6px;border:0;background:transparent;font:inherit;font-weight:600;color:var(--ink-soft);cursor:pointer;transition:.15s}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{color:#fff;background:linear-gradient(145deg,var(--sky),var(--sky-deep))}
+.picks{display:flex;gap:10px;margin-bottom:11px}
+.pick{flex:1;display:flex;align-items:center;gap:8px;padding:10px 11px;border:1px solid var(--line);border-radius:12px;
+  background:#fff;font:inherit;font-weight:600;cursor:pointer;transition:.15s}
+.pick .dot{width:12px;height:12px;border-radius:50%;flex:none}
+.pick.A .dot{background:#4e7a2a}.pick.B .dot{background:#c8772f}
+.pick.on{box-shadow:0 0 0 2px var(--sky) inset;border-color:var(--sky)}
+.pick small{margin-left:auto;color:var(--ink-soft);font-weight:500}
+.slider{display:flex;align-items:center;gap:11px}
+input[type=range]{flex:1;accent-color:var(--wheat-deep)}
+.advv{font-family:'Fraunces',serif;font-weight:600;font-size:16px;min-width:28px;text-align:right}
+.est{font-size:12px;color:var(--ink-soft);margin:0 0 12px;line-height:1.5}
+.est b{color:var(--ink);font-weight:600}.est em{font-style:normal;opacity:.7}
+.bar{height:7px;border-radius:6px;background:var(--grass-pale);overflow:hidden;margin:11px 0 7px;display:none}
+.bar>i{display:block;height:100%;width:0;border-radius:6px;background:linear-gradient(90deg,var(--grass),var(--sky));transition:width .7s ease}
+.stage{font-size:12.5px;font-weight:600;color:var(--grass-deep);min-height:1.1em;line-height:1.4}
+.stage.err{color:#b3261e}
+details.log summary{font-size:11px;color:var(--ink-soft);cursor:pointer;margin-top:7px}
+details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(--ink-soft);white-space:pre-wrap;margin:6px 0 0}
+.legend{display:none;margin-top:12px}
+.legend .ramp{height:11px;border-radius:6px;margin-bottom:5px}
+.legend .lbl{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-soft)}
+#result .empty{color:var(--ink-soft);font-size:12px;line-height:1.5;margin:0}
+.dist{font-family:'Fraunces',serif;font-weight:600;font-size:32px;line-height:1}
+.dist span{font-family:'Hanken Grotesk';font-size:13px;color:var(--ink-soft);font-weight:500;margin-left:7px}
+.chips{display:flex;gap:9px;margin:13px 0 4px}
+.chip{flex:1;border-radius:12px;padding:9px 10px;text-align:center}
+.chip .k{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft)}
+.chip .v{font-family:'Fraunces',serif;font-weight:600;font-size:19px}
+.chip.div{background:var(--grass-pale)}.chip.div .v{color:var(--grass-deep)}
+.chip.qui{background:var(--sky-pale)}.chip.qui .v{color:var(--sky-deep)}
+.surf{margin-top:12px}
+.surf .s{display:flex;align-items:center;gap:9px;margin:6px 0;font-size:12px}
+.surf .s b{font-weight:600;width:82px;text-transform:capitalize}
+.surf .s i{height:9px;border-radius:5px;flex:none;background:linear-gradient(90deg,var(--wheat),var(--grass))}
+.surf .s u{font-style:normal;color:var(--ink-soft);margin-left:auto}
 </style></head><body>
 <div id="map"></div>
 <div id="panel">
-  <h3>1. Area</h3>
-  <div class="row"><input id="name" value="preview" size="14"> <button id="process">Process this view</button></div>
-  <div id="status">Pan/zoom to your area, then Process.</div>
-  <div id="estimate" style="font-size:12px;color:#666;margin-top:4px"></div>
-  <h3>2. Scenic field</h3>
-  <div class="row">
-    <button data-layer="diversity">Diversity</button>
-    <button data-layer="quiet">Quietness</button>
-    <button id="hideField">Hide</button>
-  </div>
-  <h3>3. Route</h3>
-  <div class="row"><button id="pickA">Pick <span class="a">A</span></button> <button id="pickB">Pick <span class="b">B</span></button></div>
-  <div class="row">Profile:
-    <select id="profile"><option>gravel</option><option>road</option><option>mtb</option><option>hike</option><option>trekking</option></select>
-  </div>
-  <div class="row">Adventurousness: <input id="adv" type="range" min="0" max="1" step="0.1" value="0"> <span id="advv">0</span></div>
-  <div class="row"><button id="route">Route A → B</button></div>
-  <h3>Result</h3>
-  <div id="stats">—</div>
+  <header>
+    <div class="logo"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 18.5c3.2 0 3.2-9.5 7.3-9.5s4.2 6.3 8.4 5.2"/><circle cx="3.5" cy="18.5" r="1.7" fill="#fff" stroke="none"/><circle cx="19.2" cy="14.2" r="1.7" fill="#fff" stroke="none"/></svg></div>
+    <div class="brand"><h1>CyclingRouter</h1><p>scenic routes · Poland</p></div>
+  </header>
+
+  <section class="card">
+    <div class="head"><div class="num">1</div><h2>Choose an area</h2></div>
+    <p class="hint">Pan &amp; zoom the map to frame where you'll ride, then build its data.</p>
+    <label class="fld" for="name">Area name</label>
+    <input id="name" type="text" value="preview" style="margin-bottom:11px">
+    <p class="est" id="estimate">Move the map to estimate cost…</p>
+    <button class="btn" id="process">Process this view</button>
+    <div class="bar" id="bar"><i></i></div>
+    <div class="stage" id="stage"></div>
+    <details class="log" id="logwrap" style="display:none"><summary>build log</summary><pre id="log"></pre></details>
+  </section>
+
+  <section class="card">
+    <div class="head"><div class="num">2</div><h2>Scenic field</h2></div>
+    <p class="hint">How the area scores. <b>Diversity</b> = a mosaic of nature; <b>Quietness</b> = away from traffic.</p>
+    <div class="seg" id="seg">
+      <button data-layer="diversity">Diversity</button>
+      <button data-layer="quiet">Quietness</button>
+      <button data-layer="off" class="on">Off</button>
+    </div>
+    <div class="legend" id="legend"><div class="ramp" id="ramp"></div><div class="lbl"><span id="lo"></span><span id="hi"></span></div></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><div class="num">3</div><h2>Plan a route</h2></div>
+    <div class="picks">
+      <button class="pick A" id="pickA"><span class="dot"></span>Start<small id="aset">tap map</small></button>
+      <button class="pick B" id="pickB"><span class="dot"></span>End<small id="bset">tap map</small></button>
+    </div>
+    <label class="fld" for="profile">Bike profile</label>
+    <select id="profile" style="margin-bottom:12px">
+      <option value="gravel">Gravel</option><option value="road">Road</option>
+      <option value="mtb">MTB</option><option value="hike">Hike</option><option value="trekking">Trekking</option>
+    </select>
+    <label class="fld">Adventurousness — chase scenic over direct</label>
+    <div class="slider"><input id="adv" type="range" min="0" max="1" step="0.1" value="0.4"><span class="advv" id="advv">0.4</span></div>
+    <button class="btn sky" id="route" style="margin-top:13px">Find route</button>
+  </section>
+
+  <section class="card">
+    <div class="head"><div class="num">★</div><h2>Your route</h2></div>
+    <div id="result"><p class="empty">No route yet — drop a start &amp; end on the map, then Find route.</p></div>
+  </section>
 </div>
 <script>
-const style={version:8,sources:{osm:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,attribution:'© OpenStreetMap'}},layers:[{id:'osm',type:'raster',source:'osm'}]};
+const $=id=>document.getElementById(id);
+const ATTR='© OpenStreetMap, © CARTO';
+const style={version:8,sources:{base:{type:'raster',tileSize:256,attribution:ATTR,
+  tiles:['https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png','https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png','https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png']}},
+  layers:[{id:'base',type:'raster',source:'base'}]};
 const map=new maplibregl.Map({container:'map',style,center:[16.93,52.41],zoom:11});
-let region=null, A=null, B=null, mA=null, mB=null, pick=null;
-const $=id=>document.getElementById(id), status=t=>$('status').textContent=t;
+map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-left');
+const fc=f=>({type:'FeatureCollection',features:f});
+const RAMPS={
+  diversity:{stops:[[0,'#efe3b8'],[0.4,'#cdd98f'],[0.7,'#8db257'],[1,'#3d6b28']],lo:'sparse',hi:'rich mosaic'},
+  quiet:{stops:[[0,'#e0a04a'],[0.4,'#ecd9a6'],[0.7,'#a9d2e6'],[1,'#2f86bd']],lo:'busy',hi:'quiet'}};
+const rampExpr=s=>['interpolate',['linear'],['get','score'],...s.flat()];
+const rampCss=s=>'linear-gradient(90deg,'+s.map(p=>p[1]+' '+(p[0]*100)+'%').join(',')+')';
+let region=null,A=null,B=null,mA=null,mB=null,pick=null,lastRoute=null;
 
 map.on('load',()=>{
-  map.addSource('field',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
-  map.addLayer({id:'field',type:'fill',source:'field',paint:{'fill-opacity':0.45,
-    'fill-color':['interpolate',['linear'],['get','score'],0,'#d7301f',0.5,'#fee08b',1,'#1a9850']}});
-  map.addSource('route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
-  map.addLayer({id:'route',type:'line',source:'route',paint:{'line-color':'#0050ff','line-width':5,'line-opacity':0.85}});
+  map.addSource('field',{type:'geojson',data:fc([])});
+  map.addLayer({id:'field',type:'fill',source:'field',paint:{
+    'fill-opacity':0,'fill-opacity-transition':{duration:450},
+    'fill-color':rampExpr(RAMPS.diversity.stops),'fill-outline-color':'rgba(0,0,0,0)'}});
+  map.addSource('route',{type:'geojson',data:fc([])});
+  map.addLayer({id:'route-case',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffffff','line-width':8}});
+  map.addLayer({id:'route',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#1f74b3','line-width':4.5}});
+  refreshEstimate();
 });
+map.on('moveend',refreshEstimate);
 
-function regionParams(){const b=map.getBounds();return {name:$('name').value||'preview',
+function regionParams(){const b=map.getBounds();return{name:$('name').value||'preview',
   minlat:b.getSouth(),minlon:b.getWest(),maxlat:b.getNorth(),maxlon:b.getEast()};}
-function qs(o){return Object.entries(o).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');}
+const qs=o=>Object.entries(o).map(e=>e[0]+'='+encodeURIComponent(e[1])).join('&');
 
 async function refreshEstimate(){
   try{const r=await fetch('/estimate?'+qs(regionParams()));if(!r.ok)return;const e=await r.json();
-    $('estimate').textContent='view ≈ '+e.area_km2+' km² · est ~'+e.seconds+'s to process ('+Math.round(e.bytes/1e6)+' MB)'+(e.calibrated?'':' [seed est]');
+    $('estimate').innerHTML='This view ≈ <b>'+e.area_km2+' km²</b> · est <b>~'+e.seconds+'s</b> to process · '+Math.round(e.bytes/1e6)+' MB'+(e.calibrated?'':' <em>(seed est)</em>');
   }catch(_){}}
-map.on('moveend',refreshEstimate); map.on('load',refreshEstimate);
 
-function renderJob(id,j){
-  let s='job #'+id+': '+j.status;
-  if(j.stage&&j.status==='running') s+='\n▸ '+j.stage;
-  if(j.elapsed!==undefined){s+='\n'+j.elapsed+'s elapsed';if(j.est_seconds)s+=' / ~'+j.est_seconds+'s est';}
-  if(j.log&&j.log.length) s+='\n'+j.log.map(l=>'  '+Math.round(l.t)+'s · '+l.stage).join('\n');
-  return s;
-}
+function setStage(t,err){const s=$('stage');s.textContent=t;s.classList.toggle('err',!!err);}
 $('process').onclick=async()=>{
   region=regionParams();
-  status('Submitting…');
+  $('process').disabled=true;$('bar').style.display='block';
+  setStage('Submitting…');
   const r=await fetch('/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(region)});
-  const {id,est_seconds}=await r.json();
-  status('Processing job #'+id+'  (~'+est_seconds+'s estimated)…');
+  const j0=await r.json();const id=j0.id,est=j0.est_seconds||30;
   const poll=setInterval(async()=>{
     const j=await(await fetch('/jobs/'+id)).json();
-    if(j.status==='done'){clearInterval(poll);status(renderJob(id,j)+'\n✓ ready — toggle a field or route A→B.');}
-    else if(j.status==='failed'){clearInterval(poll);status(renderJob(id,j)+'\nFAILED: '+(j.error||''));}
-    else status(renderJob(id,j));
-  },1200);
+    const el=j.elapsed||0;$('bar').firstElementChild.style.width=Math.min(100,el/est*100)+'%';
+    if(j.log&&j.log.length){$('logwrap').style.display='block';$('log').textContent=j.log.map(l=>Math.round(l.t)+'s · '+l.stage).join('\n');}
+    if(j.status==='running')setStage('▸ '+(j.stage||'working')+'   ·   '+el+'s / ~'+est+'s');
+    else if(j.status==='done'){clearInterval(poll);$('bar').firstElementChild.style.width='100%';setStage('✓ Ready in '+el+'s — explore the field or plan a route.');$('process').disabled=false;}
+    else if(j.status==='failed'){clearInterval(poll);setStage('Failed: '+(j.error||''),true);$('process').disabled=false;}
+  },1000);
 };
 
-document.querySelectorAll('[data-layer]').forEach(btn=>btn.onclick=async()=>{
-  if(!region){status('Process an area first.');return;}
-  status('Loading '+btn.dataset.layer+' field…');
-  const res=await fetch('/scenic/field?'+qs({...region,layer:btn.dataset.layer}));
-  if(!res.ok){status('Field error: '+(await res.json()).error);return;}
+$('seg').querySelectorAll('button').forEach(btn=>btn.onclick=async()=>{
+  $('seg').querySelectorAll('button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
+  const layer=btn.dataset.layer;
+  if(layer==='off'){map.setPaintProperty('field','fill-opacity',0);$('legend').style.display='none';return;}
+  if(!region){setStage('Process an area first.',true);btn.classList.remove('on');$('seg').querySelector('[data-layer=off]').classList.add('on');return;}
+  const res=await fetch('/scenic/field?'+qs(Object.assign({},region,{layer})));
+  if(!res.ok){setStage('Field error: '+(await res.json()).error,true);return;}
   map.getSource('field').setData(await res.json());
-  status(btn.dataset.layer+' field shown (red=low, green=high).');
+  const r=RAMPS[layer];
+  map.setPaintProperty('field','fill-color',rampExpr(r.stops));
+  map.setPaintProperty('field','fill-opacity',0.55);
+  $('ramp').style.background=rampCss(r.stops);$('lo').textContent=r.lo;$('hi').textContent=r.hi;$('legend').style.display='block';
 });
-$('hideField').onclick=()=>map.getSource('field').setData({type:'FeatureCollection',features:[]});
 
-$('pickA').onclick=()=>{pick='A';status('Click the map to set A.');};
-$('pickB').onclick=()=>{pick='B';status('Click the map to set B.');};
-$('adv').oninput=e=>$('advv').textContent=e.target.value;
+function pickMode(w){pick=w;map.getCanvas().style.cursor=w?'crosshair':'';
+  $('pickA').classList.toggle('on',w==='A');$('pickB').classList.toggle('on',w==='B');}
+$('pickA').onclick=()=>pickMode(pick==='A'?null:'A');
+$('pickB').onclick=()=>pickMode(pick==='B'?null:'B');
+$('adv').oninput=e=>$('advv').textContent=(+e.target.value).toFixed(1);
 map.on('click',e=>{
-  if(!pick)return;
-  const ll=[e.lngLat.lng,e.lngLat.lat];
-  if(pick==='A'){A=ll;if(mA)mA.remove();mA=new maplibregl.Marker({color:'#1a7f37'}).setLngLat(ll).addTo(map);}
-  else{B=ll;if(mB)mB.remove();mB=new maplibregl.Marker({color:'#b3261e'}).setLngLat(ll).addTo(map);}
-  pick=null;status('A and B: '+(A?'✓':'–')+' '+(B?'✓':'–'));
+  if(!pick)return;const ll=[e.lngLat.lng,e.lngLat.lat];
+  if(pick==='A'){A=ll;mA&&mA.remove();mA=new maplibregl.Marker({color:'#4e7a2a'}).setLngLat(ll).addTo(map);$('aset').textContent='✓ set';}
+  else{B=ll;mB&&mB.remove();mB=new maplibregl.Marker({color:'#c8772f'}).setLngLat(ll).addTo(map);$('bset').textContent='✓ set';}
+  pickMode(null);
 });
 
 $('route').onclick=async()=>{
-  if(!region){status('Process an area first.');return;}
-  if(!A||!B){status('Pick both A and B.');return;}
-  status('Routing…');
-  const p={...region,profile:$('profile').value,adv:$('adv').value,
-    fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]};
-  const res=await fetch('/route?'+qs(p));
-  if(!res.ok){status('Route error: '+(await res.json()).error);return;}
-  const f=await res.json();
-  map.getSource('route').setData(f);
-  const pr=f.properties;
-  let html='<b>'+pr.length_km+' km</b> ('+pr.profile+', adv='+$('adv').value+')<br>';
-  if(pr.diversity!==undefined)html+='diversity '+pr.diversity+' · quiet '+pr.quiet+'<br>';
-  html+='<br>surface:<br>'+Object.entries(pr.surface_km).sort((a,b)=>b[1]-a[1]).map(([k,v])=>'· '+k+' '+v+' km').join('<br>');
-  $('stats').innerHTML=html;status('Route done.');
+  if(!region){setStage('Process an area first.',true);return;}
+  if(!A||!B){$('result').innerHTML='<p class="empty">Drop a start and an end on the map first.</p>';return;}
+  const btn=$('route');btn.disabled=true;btn.textContent='Routing…';
+  const p=Object.assign({},region,{profile:$('profile').value,adv:$('adv').value,fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]});
+  const res=await fetch('/route?'+qs(p));btn.disabled=false;btn.textContent='Find route';
+  if(!res.ok){$('result').innerHTML='<p class="empty">'+((await res.json()).error||'No route found')+'</p>';return;}
+  const f=await res.json();lastRoute=f;map.getSource('route').setData(f);
+  const g=f.geometry.coordinates;
+  map.fitBounds(g.reduce((bb,c)=>bb.extend(c),new maplibregl.LngLatBounds(g[0],g[0])),{padding:70,maxZoom:14});
+  renderResult(f.properties);
 };
+function renderResult(pr){
+  let h='<div class="dist">'+pr.length_km+'<span>km · '+pr.profile+'</span></div>';
+  if(pr.diversity!==undefined)h+='<div class="chips"><div class="chip div"><div class="k">diversity</div><div class="v">'+pr.diversity.toFixed(2)+'</div></div><div class="chip qui"><div class="k">quietness</div><div class="v">'+pr.quiet.toFixed(2)+'</div></div></div>';
+  const tot=Object.values(pr.surface_km).reduce((a,b)=>a+b,0)||1;
+  h+='<div class="surf">'+Object.entries(pr.surface_km).sort((a,b)=>b[1]-a[1]).map(e=>
+    '<div class="s"><b>'+e[0].toLowerCase()+'</b><i style="width:'+Math.max(5,e[1]/tot*150)+'px"></i><u>'+e[1]+' km</u></div>').join('')+'</div>';
+  h+='<button class="btn" id="gpx" style="margin-top:14px">Download GPX</button>';
+  $('result').innerHTML=h;
+  $('gpx').onclick=()=>downloadGpx(lastRoute);
+}
+function downloadGpx(f){
+  const pts=f.geometry.coordinates.map(c=>'<trkpt lat="'+c[1].toFixed(7)+'" lon="'+c[0].toFixed(7)+'"></trkpt>').join('');
+  const gpx='<?xml version="1.0"?>\n<gpx version="1.1" creator="CyclingRouter"><trk><name>'+f.properties.profile+'</name><trkseg>'+pts+'</trkseg></trk></gpx>';
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([gpx],{type:'application/gpx+xml'}));
+  a.download='route-'+f.properties.profile+'-'+f.properties.length_km+'km.gpx';a.click();
+}
 </script></body></html>"""
 
 # --- pure dispatcher (tested directly) -----------------------------------------------------
