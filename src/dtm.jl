@@ -16,6 +16,9 @@ const DTM_DEFAULT_RESOLUTION_M = 10.0                # 10 m = bare-earth quality
 # single huge native-1 m GetCoverage is rejected — so we fetch native 1 m in small TILES and
 # downsample locally. ~0.02° ≈ 2.2 km ≈ 5 Mpx/tile, within the proven-good request size.
 const DTM_TILE_DEG = 0.02
+# Stored as Int16 DECIMETERS (elevation × 10) → 0.1 m vertical precision. Poland's −1.8…2600 m
+# becomes −18…26000, well within Int16 (±32767), leaving −32768 free as the void sentinel.
+const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
 
 "DTM cache directory: `\$LLM_INPUT/geo/dtm`."
 dtm_cache_dir() = joinpath(get(ENV, "LLM_INPUT", homedir()), "geo", "dtm")
@@ -68,9 +71,10 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
             raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", lat, lon))
             low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", lat, lon))
             _fetch_native_tile(lon, lat, lon2, lat2, raw)
-            # downsample 1 m → target res (average), reproject WGS84, snap to a common grid (-tap)
-            run(`gdalwarp $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Int16
-                 -dstnodata -32768 -overwrite`)
+            # downsample 1 m → target res (average), reproject WGS84, snap to common grid (-tap).
+            # Keep Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
+            run(`gdalwarp $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Float32
+                 -dstnodata -9999 -overwrite`)
             rm(raw; force = true)        # discard the heavy 1 m tile immediately
             push!(lowres, low)
             lon += tile_deg
@@ -83,12 +87,21 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     info = JSON3.read(read(`gdalinfo -json $vrt`, String))
     gt = info.geoTransform                    # [ulx, xres, 0, uly, 0, yres]
     nx, ny = Int(info.size[1]), Int(info.size[2])
-    img = joinpath(work, "m.img")
-    run(`gdal_translate -q -of ENVI -ot Int16 $vrt $img`)   # raw Int16, row-major, north-first
-    run(pipeline(`gzip -9 -c $img`; stdout = out))          # → compact .i16.gz cache
+    img = joinpath(work, "m.f32")
+    run(`gdal_translate -q -of ENVI -ot Float32 $vrt $img`)        # raw Float32 meters, row-major
+
+    # meters → Int16 decimeters (×10); void (-9999/NaN) → -32768 sentinel
+    raw = reinterpret(Float32, read(img))
+    dm = Vector{Int16}(undef, length(raw))
+    @inbounds for i in eachindex(raw)
+        v = raw[i]
+        dm[i] = (isnan(v) || v <= -9000f0) ? Int16(-32768) : round(Int16, clamp(v * 10f0, -32760f0, 32760f0))
+    end
+    open(io -> write(io, dm), joinpath(work, "dm.i16"), "w")
+    run(pipeline(`gzip -9 -c $(joinpath(work, "dm.i16"))`; stdout = out))   # → compact .i16.gz cache
     open(joinpath(dir, key * ".json"), "w") do io
-        JSON3.write(io, Dict("min_lon" => gt[1], "max_lat" => gt[4], "xstep" => gt[2],
-                             "ystep" => -gt[6], "nx" => nx, "ny" => ny, "resolution_m" => resolution_m))
+        JSON3.write(io, Dict("min_lon" => gt[1], "max_lat" => gt[4], "xstep" => gt[2], "ystep" => -gt[6],
+                             "nx" => nx, "ny" => ny, "resolution_m" => resolution_m, "scale" => DTM_VERTICAL_SCALE))
     end
     rm(work; recursive = true, force = true)
     return out
@@ -103,6 +116,7 @@ struct DTMGrid
     ystep::Float64        # degrees lat per pixel (south, > 0)
     nx::Int
     ny::Int
+    scale::Float64        # meters per stored Int16 unit (0.1 for decimeter storage)
     data::Vector{Int16}
 end
 
@@ -115,8 +129,9 @@ read time: gunzip the raw Int16 grid (like SRTM `.hgt.gz`) and take geometry fro
 function load_dtm_grid(gz::AbstractString)
     meta = JSON3.read(read(replace(gz, ".i16.gz" => ".json"), String))
     data = collect(reinterpret(Int16, read(`gzip -dc $gz`)))   # row-major, north-first, host-endian
+    scale = haskey(meta, :scale) ? Float64(meta.scale) : 1.0   # default 1.0 for legacy meter caches
     return DTMGrid(Float64(meta.min_lon), Float64(meta.max_lat), Float64(meta.xstep),
-                   Float64(meta.ystep), Int(meta.nx), Int(meta.ny), data)
+                   Float64(meta.ystep), Int(meta.nx), Int(meta.ny), scale, data)
 end
 
 """
@@ -132,7 +147,7 @@ function sample_dtm(grid::DTMGrid, lat::Real, lon::Real)
     c0 = floor(Int, fx); c1 = min(c0 + 1, grid.nx - 1)
     r0 = floor(Int, fy); r1 = min(r0 + 1, grid.ny - 1)
     tx = fx - c0; ty = fy - r0
-    @inbounds v(r, c) = (e = grid.data[r * grid.nx + c + 1]; e == Int16(-32768) ? NaN : Float64(e))
+    @inbounds v(r, c) = (e = grid.data[r * grid.nx + c + 1]; e == Int16(-32768) ? NaN : Float64(e) * grid.scale)
     a = v(r0, c0); b = v(r0, c1); cc = v(r1, c0); d = v(r1, c1)
     (isnan(a) || isnan(b) || isnan(cc) || isnan(d)) && return NaN
     top = a * (1 - tx) + b * tx
