@@ -1,81 +1,53 @@
-# Scenic feature extraction (Phase 7a) — categorized.
+# Scenic feature extraction (Phase 9) — via `osmium export` GeoJSON.
 #
-# Two SEPARATE scenic ingredients are produced downstream, never composited:
-#   • DIVERSITY  — richness of *distinct* nature categories nearby (a mosaic of forest + water +
-#                  meadow scores high; a uniform field scores low). Ported from the Go app's
-#                  cellRichness / category weights.
-#   • QUIETNESS  — distance from busy roads (drogi krajowe / primary / secondary / motorway) and
-#                  from cities. Computed from the highway ways (busy_road_penalty) + place nodes.
+# Using osmium export (not OPL) buys two things essential to the nature score:
+#   • multipolygon RELATIONS are assembled — big lakes and national parks (which are relations
+#     we'd otherwise skip) come through as real polygons;
+#   • areas arrive as filled polygons, so "inside the forest" reads as forest (not "far from a
+#     boundary vertex" — the old vertex-sampling distortion).
 #
-# This module extracts the raw material: categorized nature vertices, scenic POIs, and cities.
-# (Busy roads come from the highway ingest's parsed ways, reused — no separate road extraction.)
+# We classify each feature into: nature land/water types (the mosaic), rivers (water lines),
+# landmark points (viewpoint/peak), parks, national parks (protected land), and cities.
 
-"osmium tag-filter set for scenic features: nature/green/water areas, POIs, and places (cities)."
+"osmium tag-filter set for scenic features (nature/green/water + protected land + POIs + places)."
 const SCENIC_FILTER = ["nwr/natural", "nwr/landuse", "nwr/leisure", "nwr/waterway", "nwr/water",
-                       "nwr/tourism", "nwr/historic", "n/place"]
-const SCENIC_FILTER_VERSION = "scenic-v2"
+                       "nwr/boundary", "nwr/tourism", "n/place"]
+const SCENIC_FILTER_VERSION = "scenic-v3"
 
-"""
-Distinct nature categories (after the Go app). DIVERSITY counts how many of these are present
-near a point — a mix is scenic, a monoculture is not. Weights reflect scenic value.
-"""
+"Distinct nature land/water categories — the 'types' whose mosaic drives the nature score."
 @enum NatureCategory NAT_WATER_LINE NAT_WATER_AREA NAT_WETLAND NAT_FOREST NAT_MEADOW NAT_SCRUB NAT_ORCHARD
 
-const NATURE_CATEGORY_WEIGHT = Dict(
-    NAT_WATER_LINE => 2.0, NAT_WATER_AREA => 2.0, NAT_WETLAND => 1.8,
-    NAT_FOREST => 1.0, NAT_MEADOW => 0.8, NAT_SCRUB => 0.5, NAT_ORCHARD => 0.6,
-)
+is_water(c::NatureCategory) = c == NAT_WATER_LINE || c == NAT_WATER_AREA
 
-"True for water categories (used for the diversity 'has water' bonus)."
-is_water(cat::NatureCategory) = cat == NAT_WATER_LINE || cat == NAT_WATER_AREA
-
-"""
-    nature_category(tags) -> Union{NatureCategory,Nothing}
-
-Classify a way's tags into one nature category (or `nothing` if not a scenic natural feature).
-Water is checked first so rivers/lakes win over any landuse overlap.
-"""
-function nature_category(tags::AbstractDict)
-    haskey(tags, "waterway") && return NAT_WATER_LINE
-    (haskey(tags, "water") || get(tags, "natural", "") == "water" ||
-     get(tags, "landuse", "") in ("reservoir", "basin")) && return NAT_WATER_AREA
-    get(tags, "natural", "") == "wetland" && return NAT_WETLAND
-    (get(tags, "natural", "") == "wood" || get(tags, "landuse", "") == "forest") && return NAT_FOREST
-    get(tags, "natural", "") in ("scrub", "heath") && return NAT_SCRUB
-    get(tags, "landuse", "") in ("orchard", "vineyard") && return NAT_ORCHARD
-    (get(tags, "landuse", "") in ("meadow", "grass", "village_green", "recreation_ground", "greenfield") ||
-     get(tags, "natural", "") == "grassland" ||
-     get(tags, "leisure", "") in ("park", "garden", "common", "nature_reserve")) && return NAT_MEADOW
+"Classify a tag dict into one nature category (or `nothing`). Water first so it wins overlaps."
+function nature_category(t::AbstractDict)
+    haskey(t, "waterway") && return NAT_WATER_LINE
+    (haskey(t, "water") || get(t, "natural", "") == "water" ||
+     get(t, "landuse", "") in ("reservoir", "basin")) && return NAT_WATER_AREA
+    get(t, "natural", "") == "wetland" && return NAT_WETLAND
+    (get(t, "natural", "") == "wood" || get(t, "landuse", "") == "forest") && return NAT_FOREST
+    get(t, "natural", "") in ("scrub", "heath") && return NAT_SCRUB
+    get(t, "landuse", "") in ("orchard", "vineyard") && return NAT_ORCHARD
+    (get(t, "landuse", "") in ("meadow", "grass", "village_green", "recreation_ground", "greenfield") ||
+     get(t, "natural", "") == "grassland") && return NAT_MEADOW
     return nothing
 end
 
-"A weighted scenic point of interest (viewpoint/peak/etc) — a routing bonus."
-struct ScenicPoint
-    coord::Coord
-    weight::Float64
-    kind::String
-end
+"A park (`leisure=park`/`garden`) — a +bonus, not a mosaic type."
+is_park(t::AbstractDict) = get(t, "leisure", "") in ("park", "garden")
+"Protected land (national park / nature reserve / protected_area) — a stronger +bonus."
+is_national_park(t::AbstractDict) =
+    get(t, "boundary", "") in ("national_park", "protected_area") || get(t, "leisure", "") == "nature_reserve"
+"A landmark point (viewpoint or peak)."
+is_landmark(t::AbstractDict) = get(t, "tourism", "") == "viewpoint" || get(t, "natural", "") == "peak"
 
-function _scenic_weight(tags::AbstractDict)
-    tour = get(tags, "tourism", "")
-    nat = get(tags, "natural", "")
-    tour == "viewpoint" && return (1.0, "viewpoint")
-    nat == "peak" && return (1.0, "peak")
-    tour == "attraction" && return (0.7, "attraction")
-    haskey(tags, "historic") && return (0.5, "historic")
-    tour == "picnic_site" && return (0.4, "picnic_site")
-    return (0.0, "")
-end
-
-"A city/town with a quietness penalty (bigger place = larger penalty, reaching farther)."
+"A city/town with a quietness penalty (bigger place = larger penalty)."
 struct City
     coord::Coord
     penalty::Float64
 end
-
-# City penalty by place type (after Go: base town 1.0, large city 2.0). Villages ignored (too dense).
-function _city_penalty(tags::AbstractDict)
-    pl = get(tags, "place", "")
+function _city_penalty(t::AbstractDict)
+    pl = get(t, "place", "")
     pl == "city" && return 2.0
     pl == "town" && return 1.0
     return 0.0
@@ -84,106 +56,94 @@ end
 """
     busy_road_penalty(tags) -> Float64
 
-Quietness penalty weight for a highway way by class: motorway/trunk 2.0, primary (≈ droga
-krajowa) 1.5, secondary (≈ wojewódzka) 1.2, else 0. Applied to the highway ways from ingest.
+Quietness penalty weight for a highway by class (used on the highway ingest's ways): motorway/
+trunk 2.0, primary (≈ droga krajowa) 1.5, secondary (≈ wojewódzka) 1.2, else 0.
 """
-function busy_road_penalty(tags::AbstractDict)
-    hw = get(tags, "highway", "")
+function busy_road_penalty(t::AbstractDict)
+    hw = get(t, "highway", "")
     (hw == "motorway" || hw == "motorway_link" || hw == "trunk" || hw == "trunk_link") && return 2.0
     (hw == "primary" || hw == "primary_link") && return 1.5
     (hw == "secondary" || hw == "secondary_link") && return 1.2
     return 0.0
 end
 
-# A tagged node — like OSMNode but keeping tags (scenic POIs / places live in node tags).
-struct TaggedNode
-    id::Int64
-    lon::Float64
-    lat::Float64
-    tags::Dict{String,String}
+# Geometry aliases (WGS84 lon/lat tuples).
+const Ring = Vector{Tuple{Float64,Float64}}    # a polygon ring or a polyline
+const Poly = Vector{Ring}                       # [outer ring, hole rings…]
+
+"""
+Geometry collected for the nature score: categorized area polygons + water lines (rivers),
+landmark points (viewpoint/peak), park & national-park polygons, and cities (for quietness).
+"""
+struct NatureFeatures
+    areas::Vector{Tuple{NatureCategory,Poly}}
+    water_lines::Vector{Ring}
+    landmarks::Vector{Coord}
+    parks::Vector{Poly}
+    national_parks::Vector{Poly}
+    cities::Vector{City}
+end
+
+# --- GeoJSON geometry extractors ([lon, lat]) ----------------------------------------------
+_ring(coords) = Tuple{Float64,Float64}[(Float64(p[1]), Float64(p[2])) for p in coords]
+function _polys(geom)
+    geom.type == "Polygon" && return Poly[Ring[_ring(r) for r in geom.coordinates]]
+    geom.type == "MultiPolygon" && return Poly[Ring[_ring(r) for r in poly] for poly in geom.coordinates]
+    return Poly[]
+end
+function _lines(geom)
+    geom.type == "LineString" && return Ring[_ring(geom.coordinates)]
+    geom.type == "MultiLineString" && return Ring[_ring(l) for l in geom.coordinates]
+    return Ring[]
 end
 
 """
-    parse_features(io) -> (nodes, ways)
+    scenic_features(region; source_pbf, workdir=mktempdir()) -> NatureFeatures
 
-Parse an OPL stream keeping NODE tags (unlike `parse_opl`). Reuses the shared OPL helpers.
-"""
-function parse_features(io::IO)
-    nodes = TaggedNode[]
-    ways = OSMWay[]
-    for line in eachline(io)
-        isempty(line) && continue
-        kind = line[1]
-        cols = split(line, ' ')
-        if kind == 'n'
-            id = parse(Int64, rest(cols[1]))
-            lon = lat = 0.0
-            tags = Dict{String,String}()
-            for j in 2:length(cols)
-                col = cols[j]
-                isempty(col) && continue
-                d = col[1]
-                if d == 'x'
-                    lon = parse(Float64, rest(col))
-                elseif d == 'y'
-                    lat = parse(Float64, rest(col))
-                elseif d == 'T'
-                    tags = parse_tags(rest(col))
-                end
-            end
-            push!(nodes, TaggedNode(id, lon, lat, tags))
-        elseif kind == 'w'
-            id = parse(Int64, rest(cols[1]))
-            refs = Int64[]
-            tags = Dict{String,String}()
-            for j in 2:length(cols)
-                col = cols[j]
-                isempty(col) && continue
-                d = col[1]
-                if d == 'T'
-                    tags = parse_tags(rest(col))
-                elseif d == 'N'
-                    refs = parse_noderefs(rest(col))
-                end
-            end
-            push!(ways, OSMWay(id, refs, tags))
-        end
-    end
-    return (nodes = nodes, ways = ways)
-end
-
-"""
-    scenic_features(region; source_pbf, workdir=mktempdir()) -> NamedTuple
-
-Extract scenic raw material:
-- `nature`  — `Vector{Tuple{NatureCategory,Coord}}` (categorized nature-area vertices).
-- `scenic`  — `Vector{ScenicPoint}` (weighted POIs).
-- `cities`  — `Vector{City}` (place=city/town with quietness penalty).
-- `opl`     — path to the scenic OPL.
+Extract scenic geometry for a region via osmium export (relations assembled).
 """
 function scenic_features(region::Region; source_pbf::AbstractString, workdir::AbstractString = mktempdir())
-    opl = region_to_opl(region, source_pbf; workdir = workdir, filter = SCENIC_FILTER, tag = "scenic")
-    parsed = open(parse_features, opl)
-    nodemap = Dict{Int64,TaggedNode}(n.id => n for n in parsed.nodes)
+    gj = region_to_geojson(region, source_pbf; workdir = workdir, filter = SCENIC_FILTER, tag = "scenic")
+    areas = Tuple{NatureCategory,Poly}[]
+    water_lines = Ring[]
+    landmarks = Coord[]
+    parks = Poly[]
+    nps = Poly[]
+    cities = City[]
 
-    nature = Tuple{NatureCategory,Coord}[]
-    for w in parsed.ways
-        cat = nature_category(w.tags)
-        cat === nothing && continue
-        for r in w.refs
-            nd = get(nodemap, r, nothing)
-            nd === nothing || push!(nature, (cat, Coord(nd.lat, nd.lon)))
+    for line in eachline(gj)
+        s = strip(line, '\x1e')                       # geojsonseq records are RS-prefixed
+        isempty(s) && continue
+        f = JSON3.read(s)
+        (haskey(f, :geometry) && f.geometry !== nothing && haskey(f, :properties)) || continue
+        g = f.geometry
+        t = Dict{String,String}(string(k) => string(v) for (k, v) in pairs(f.properties))
+
+        if g.type == "Point"
+            c = g.coordinates
+            is_landmark(t) && push!(landmarks, Coord(Float64(c[2]), Float64(c[1])))
+            cp = _city_penalty(t)
+            cp > 0 && push!(cities, City(Coord(Float64(c[2]), Float64(c[1])), cp))
+            continue
+        end
+
+        ps = _polys(g)
+        if !isempty(ps)
+            is_national_park(t) && append!(nps, ps)
+            is_park(t) && append!(parks, ps)
+            cat = nature_category(t)
+            if cat !== nothing
+                cat == NAT_WATER_LINE && (cat = NAT_WATER_AREA)   # a water polygon is an area, not a line
+                for p in ps
+                    push!(areas, (cat, p))
+                end
+            end
+            continue
+        end
+
+        if nature_category(t) == NAT_WATER_LINE      # rivers/streams as lines
+            append!(water_lines, _lines(g))
         end
     end
-
-    scenic = ScenicPoint[]
-    cities = City[]
-    for n in parsed.nodes
-        w, kind = _scenic_weight(n.tags)
-        w > 0 && push!(scenic, ScenicPoint(Coord(n.lat, n.lon), w, kind))
-        cp = _city_penalty(n.tags)
-        cp > 0 && push!(cities, City(Coord(n.lat, n.lon), cp))
-    end
-
-    return (nature = nature, scenic = scenic, cities = cities, opl = opl)
+    return NatureFeatures(areas, water_lines, landmarks, parks, nps, cities)
 end

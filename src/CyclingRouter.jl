@@ -79,11 +79,11 @@ export ArtifactSpec, ArtifactStatus, version_hash, artifact_dir,
 export OSMNode, OSMWay, parse_opl, opl_decode
 export SurfaceClass, PAVED, GRAVEL, SINGLETRACK, HIKE, UNKNOWN, surface_class, rideable
 export ingest, region_to_opl, ROUTABLE_FILTER, ROUTABLE_FILTER_VERSION
-export scenic_features, ScenicPoint, City, parse_features, busy_road_penalty,
+export scenic_features, NatureFeatures, City, busy_road_penalty, region_to_geojson,
        SCENIC_FILTER, SCENIC_FILTER_VERSION
 export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, NAT_MEADOW,
-       NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, NATURE_CATEGORY_WEIGHT
-export ScalarField, DiversityField, QuietnessField, build_diversity_field, build_quietness_field, scenic_score
+       NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, is_park, is_national_park, is_landmark
+export ScalarField, DiversityField, QuietnessField, build_nature_field, build_quietness_field, scenic_score
 export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
        load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION,
        build_region_full, load_scenic_field

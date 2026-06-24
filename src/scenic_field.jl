@@ -87,46 +87,129 @@ function scenic_score(field::ScalarField, c::Coord)
     return @inbounds field.score[i, j]
 end
 
-"""
-    build_diversity_field(bbox, nature; cell_m, decay_m=DIVERSITY_DECAY_M, scale=DIVERSITY_SCALE) -> DiversityField
+# Even-odd scanline fill of a polygon (all rings) into an occupancy grid → interiors marked, not
+# just boundaries. `poly` is [outer, holes…] in lon/lat; holes fall out of even-odd parity.
+function _fill_polygon!(occ::BitMatrix, poly::Poly, grid)
+    min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = grid
+    latmin, latmax = Inf, -Inf
+    for ring in poly, p in ring
+        p[2] < latmin && (latmin = p[2])
+        p[2] > latmax && (latmax = p[2])
+    end
+    i0 = clamp(floor(Int, (latmin - min_lat) / cell_lat) + 1, 1, nlat)
+    i1 = clamp(floor(Int, (latmax - min_lat) / cell_lat) + 1, 1, nlat)
+    xs = Float64[]
+    for i in i0:i1
+        lat = min_lat + (i - 0.5) * cell_lat
+        empty!(xs)
+        for ring in poly
+            n = length(ring)
+            for k in 1:n
+                x1, y1 = ring[k]
+                x2, y2 = ring[k == n ? 1 : k + 1]
+                ((y1 <= lat) != (y2 <= lat)) && push!(xs, x1 + (lat - y1) / (y2 - y1) * (x2 - x1))
+            end
+        end
+        isempty(xs) && continue
+        sort!(xs)
+        @inbounds for p in 1:2:(length(xs) - 1)
+            ja = clamp(floor(Int, (xs[p] - min_lon) / cell_lon) + 1, 1, nlon)
+            jb = clamp(floor(Int, (xs[p+1] - min_lon) / cell_lon) + 1, 1, nlon)
+            for j in ja:jb
+                occ[i, j] = true
+            end
+        end
+    end
+    return occ
+end
 
-Richness raster via PROXIMITY DECAY (not a hard radius). For each nature category, distance-
-transform its occupancy, then each cell gets `weight × exp(−dist/decay)` — so a category counts
-only where it's genuinely close. Sum across categories, add `WATER_BONUS ×` nearest-water
-proximity, normalize by `scale`. A cell scores high only where several DISTINCT categories sit
-close together — which is what keeps the score from saturating everywhere.
+# Mark grid cells along a polyline (rivers), stepping at ~cell resolution.
+function _stamp_line!(occ::BitMatrix, line::Ring, grid)
+    min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = grid
+    step = min(cell_lat, cell_lon)
+    for k in 2:length(line)
+        x1, y1 = line[k-1]
+        x2, y2 = line[k]
+        n = max(1, ceil(Int, hypot(x2 - x1, y2 - y1) / step))
+        for s in 0:n
+            lat = y1 + (y2 - y1) * s / n
+            lon = x1 + (x2 - x1) * s / n
+            occ[_cell_i(min_lat, cell_lat, nlat, lat), _cell_j(min_lon, cell_lon, nlon, lon)] = true
+        end
+    end
+    return occ
+end
+
+# Distance-transform an occupancy grid → per-cell decayed presence ∈ (0,1].
+_presence(occ::BitMatrix, cell_m::Real, decay_m::Real) =
+    Float32.(exp.(.-(_chamfer_dt(occ) .* cell_m) ./ decay_m))
+
+# Linear interpolation of the mosaic score from MOSAIC_SCORE_ANCHORS at effective type-count n.
+function _mosaic_score(n::Real)
+    a = MOSAIC_SCORE_ANCHORS
+    n <= a[1][1] && return Float32(a[1][2])
+    @inbounds for k in 2:length(a)
+        if n <= a[k][1]
+            x0, y0 = a[k-1]
+            x1, y1 = a[k]
+            return Float32(y0 + (y1 - y0) * (n - x0) / (x1 - x0))
+        end
+    end
+    return Float32(a[end][2])
+end
+
 """
-function build_diversity_field(bbox::BBox, nature::Vector{Tuple{NatureCategory,Coord}};
-                               cell_m::Real = NATURE_FIELD_CELL_M, decay_m::Real = DIVERSITY_DECAY_M,
-                               scale::Real = DIVERSITY_SCALE)
+    build_nature_field(bbox, nf; cell_m=NATURE_FIELD_CELL_M) -> DiversityField
+
+The nature score raster. Areas are FILLED (interiors count), rivers stamped as lines, landmarks
+marked. For each land/water type, presence = `exp(−dist/NATURE_DECAY_M)`; `n = Σ presences`; the
+mosaic score is interpolated from `MOSAIC_SCORE_ANCHORS` (a few close types ≈ full). Then add the
+viewpoint/peak, park, and national-park bonuses (each × its decayed presence), clamped to [0,1].
+"""
+function build_nature_field(bbox::BBox, nf::NatureFeatures; cell_m::Real = NATURE_FIELD_CELL_M)
     min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
-    ci(lat) = _cell_i(min_lat, cell_lat, nlat, lat)
-    cj(lon) = _cell_j(min_lon, cell_lon, nlon, lon)
+    grid = (min_lat, min_lon, cell_lat, cell_lon, nlat, nlon)
 
     occ = Dict{NatureCategory,BitMatrix}()
-    for (cat, c) in nature
-        m = get!(() -> falses(nlat, nlon), occ, cat)
-        m[ci(c.lat), cj(c.lon)] = true
+    getocc(cat) = get!(() -> falses(nlat, nlon), occ, cat)
+    for (cat, poly) in nf.areas
+        _fill_polygon!(getocc(cat), poly, grid)
     end
-
-    richness = zeros(Float32, nlat, nlon)
-    water = zeros(Float32, nlat, nlon)
-    for (cat, m) in occ
+    for line in nf.water_lines
+        _stamp_line!(getocc(NAT_WATER_LINE), line, grid)
+    end
+    n_eff = zeros(Float32, nlat, nlon)
+    for (_, m) in occ
         any(m) || continue
-        d = _chamfer_dt(m)
-        w = Float32(NATURE_CATEGORY_WEIGHT[cat])
-        iswater = is_water(cat)
-        @inbounds for idx in eachindex(richness)
-            pres = Float32(exp(-(d[idx] * cell_m) / decay_m))   # ≈1 only when this category is close
-            richness[idx] += w * pres
-            iswater && water[idx] < pres && (water[idx] = pres)
+        pres = _presence(m, cell_m, NATURE_DECAY_M)
+        @inbounds for idx in eachindex(n_eff)
+            n_eff[idx] += pres[idx]
         end
     end
 
+    parkocc = falses(nlat, nlon)
+    for poly in nf.parks
+        _fill_polygon!(parkocc, poly, grid)
+    end
+    npocc = falses(nlat, nlon)
+    for poly in nf.national_parks
+        _fill_polygon!(npocc, poly, grid)
+    end
+    lmocc = falses(nlat, nlon)
+    for c in nf.landmarks
+        lmocc[_cell_i(min_lat, cell_lat, nlat, c.lat), _cell_j(min_lon, cell_lon, nlon, c.lon)] = true
+    end
+    park = any(parkocc) ? _presence(parkocc, cell_m, NATURE_DECAY_M) : nothing
+    np = any(npocc) ? _presence(npocc, cell_m, NATURE_DECAY_M) : nothing
+    lm = any(lmocc) ? _presence(lmocc, cell_m, LANDMARK_DECAY_M) : nothing
+
     score = Matrix{Float32}(undef, nlat, nlon)
     @inbounds for idx in eachindex(score)
-        r = richness[idx] + Float32(WATER_BONUS) * water[idx]
-        score[idx] = clamp(r / Float32(scale), 0f0, 1f0)
+        s = _mosaic_score(n_eff[idx])
+        lm === nothing || (s += Float32(VIEWPOINT_PEAK_BONUS) * lm[idx])
+        park === nothing || (s += Float32(PARK_BONUS) * park[idx])
+        np === nothing || (s += Float32(NATIONAL_PARK_BONUS) * np[idx])
+        score[idx] = clamp(s, 0f0, 1f0)
     end
     return DiversityField(min_lat, min_lon, cell_lat, cell_lon, Float64(cell_m), nlat, nlon, score)
 end

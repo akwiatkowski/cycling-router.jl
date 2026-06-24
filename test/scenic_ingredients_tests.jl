@@ -4,10 +4,12 @@ using Test
 @testset "scenic ingredients" begin
     g = grid_graph(rows=6, cols=6, lat0=52.0, lon0=16.0, step=0.002)
     bbox = BBox(51.99, 15.99, 52.02, 16.02)
-    # diversity high in the SW, a quiet field with one busy road in the NE
-    nature = [(NAT_FOREST, Coord(52.0, 16.0)), (NAT_WATER_AREA, Coord(52.0, 16.0)),
-              (NAT_MEADOW, Coord(52.0, 16.0))]
-    divf = build_diversity_field(bbox, nature; cell_m=100.0)
+    # a forest+water mosaic patch covering the grid; one busy road for quietness
+    ring(h) = CyclingRouter.Ring([(15.99,51.99),(16.02,51.99),(16.02,52.02),(15.99,52.02),(15.99,51.99)])
+    blob = CyclingRouter.Poly([ring(0)])
+    feat = NatureFeatures([(NAT_FOREST, blob), (NAT_WATER_AREA, blob)],
+                          CyclingRouter.Ring[], Coord[], CyclingRouter.Poly[], CyclingRouter.Poly[], City[])
+    divf = build_nature_field(bbox, feat; cell_m=100.0)
     qf = build_quietness_field(bbox, [(2.0, Coord(52.01, 16.01))], City[]; cell_m=100.0)
 
     @testset "per-edge ingredients in range, aligned to edges" begin

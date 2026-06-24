@@ -8,7 +8,7 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v5"   # v5: nature 25 m + proximity-decay diversity; quietness 250 m
+const SCENIC_PARAMS_VERSION = "fields-v6"   # v6: osmium-export areas (filled, relations), mosaic + bonuses
 
 "Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots."
 struct ScenicIngredients
@@ -135,10 +135,9 @@ function build_region_scenic(root::AbstractString, region::Region;
             end
         end
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
-        report("build diversity + quietness fields")
-        # Nature precise (NATURE_FIELD_CELL_M, 50 m), quietness coarser (QUIET_FIELD_CELL_M, 100 m) —
-        # quietness varies slowly in space and the busy-road splat is cheaper on a coarse grid.
-        divf = build_diversity_field(region.bbox, feat.nature)
+        report("build nature + quietness fields")
+        # Nature precise (NATURE_FIELD_CELL_M), quietness coarse (QUIET_FIELD_CELL_M).
+        divf = build_nature_field(region.bbox, feat)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
         report("sample per-edge scenic ingredients")
         dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))

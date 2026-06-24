@@ -51,6 +51,33 @@ function region_to_opl(region::Region, source_pbf::AbstractString;
 end
 
 """
+    region_to_geojson(region, source_pbf; workdir, filter, tag="features", keep_intermediate=false) -> String
+
+Like `region_to_opl` but the final step is `osmium export -f geojsonseq`, which **assembles
+multipolygon relations** (big lakes, national parks) into real Polygon/MultiPolygon geometries
+and emits points/lines/areas with their tags as line-delimited GeoJSON. Returns the file path.
+"""
+function region_to_geojson(region::Region, source_pbf::AbstractString;
+                           workdir::AbstractString, filter::Vector{String},
+                           tag::AbstractString = "features", keep_intermediate::Bool = false)
+    isfile(source_pbf) || throw(ArgumentError("source PBF not found: $source_pbf"))
+    mkpath(workdir)
+    b = region.bbox
+    bbox = @sprintf("%.7f,%.7f,%.7f,%.7f", b.min_lon, b.min_lat, b.max_lon, b.max_lat)
+    clip = joinpath(workdir, "region.osm.pbf")
+    filt = joinpath(workdir, "region.$tag.osm.pbf")
+    gj   = joinpath(workdir, "region.$tag.geojsonseq")
+    run(`osmium extract -b $bbox $source_pbf -o $clip --overwrite`)
+    run(`osmium tags-filter $clip $filter -o $filt --overwrite`)
+    run(`osmium export $filt -f geojsonseq -o $gj --overwrite`)
+    if !keep_intermediate
+        rm(clip; force = true)
+        rm(filt; force = true)
+    end
+    return gj
+end
+
+"""
     ingest(region; source_pbf, workdir=mktempdir()) -> NamedTuple
 
 Full ingest for a region. Returns:

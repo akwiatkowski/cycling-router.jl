@@ -50,29 +50,35 @@ const FIELD_DISPLAY_CELL_M = 150.0
 "Heatmap cells scoring below this are omitted from the GeoJSON, keeping near-zero areas clear."
 const FIELD_DISPLAY_MIN_SCORE = 0.05
 
-# ── Diversity scoring ──────────────────────────────────────────────────────────────────────
-# Diversity = a weighted blend of how CLOSE several DISTINCT nature categories are. Per category
-# the contribution is `weight × exp(−distance/decay)`, so a category only counts when genuinely
-# nearby — a single distant patch barely registers. This is what stops the score saturating to ~1
-# everywhere (the old hard "any feature within 800 m" flag did, because green Poland always has
-# several categories within 800 m). A cell scores high only where a real mosaic sits close.
+# ── Nature score: mosaic + landmark / park bonuses ─────────────────────────────────────────
+# The nature ("diversity") score = how many DISTINCT land/water types are on/near a spot (a
+# mosaic), plus bonuses for landmarks and protected land. Each type's presence decays with
+# distance (on-spot = 1); `n = Σ presences`; the mosaic score is interpolated from anchors tuned
+# so "a few types very close" reaches a full score; bonuses add on top, clamped to 1.
 
 """
-Proximity decay, meters, for a nature category's contribution: `exp(−dist/decay)` ≈ 1 at the
-feature, ~0.37 at one decay, ~0.14 at two. Smaller → only a very local mosaic scores (sharper,
-less saturated); larger → broader mosaics count (more saturated).
+Distance decay, meters, of a land/water type's presence: `exp(−dist/decay)` ≈ 1 on-spot, ~0.5 at
+~310 m, ~0.37 at one decay (450 m), faint past ~900 m. Larger → "near nature" counts from farther
+(more generous); smaller → only on-spot mosaics score.
 """
-const DIVERSITY_DECAY_M = 150.0
+const NATURE_DECAY_M = 450.0
 
-"Extra weight added (× nearest-water proximity) when water is close — water is the standout feature."
-const WATER_BONUS = 1.0
+"Distance decay, meters, of a viewpoint/peak bonus — reaches a bit farther than land types, since a viewpoint is enjoyable from some distance."
+const LANDMARK_DECAY_M = 550.0
 
 """
-Richness normaliser: `(Σ weighted proximities + water bonus) / scale`, clamped to [0,1]. Tuned so
-a genuine multi-category mosaic approaches 1 while ordinary single-category areas stay low. Raise
-if the field still reads too high; lower if good areas never reach the top of the ramp.
+Mosaic score anchors `(n_distinct_close_types, score)`, linearly interpolated. `n` is the sum of
+per-type proximities (so partial closeness gives in-between `n`). Tuned: 1 type → 0.22, 2 → 0.43,
+3 → 0.80, 5 → 1.0 — a few types very close ≈ full. Bonuses add on top.
 """
-const DIVERSITY_SCALE = 5.0
+const MOSAIC_SCORE_ANCHORS = [(0.0, 0.0), (1.0, 0.22), (2.0, 0.43), (3.0, 0.80), (5.0, 1.0)]
+
+"Additive nature bonus for a viewpoint or peak on/near the spot (× its distance-decayed presence)."
+const VIEWPOINT_PEAK_BONUS = 0.31
+"Additive nature bonus for a park (`leisure=park`/`garden`)."
+const PARK_BONUS = 0.15
+"Additive nature bonus for protected land (`national_park` / `nature_reserve` / `protected_area`)."
+const NATIONAL_PARK_BONUS = 0.18
 
 # ── Quietness scoring ──────────────────────────────────────────────────────────────────────
 

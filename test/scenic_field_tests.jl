@@ -1,36 +1,67 @@
 using CyclingRouter
 using Test
 
-@testset "scenic fields" begin
-    bbox = BBox(52.0, 16.0, 52.05, 16.05)        # ~5.5×3.4 km
-    A = Coord(52.005, 16.005)                     # a mosaic corner
-    B = Coord(52.045, 16.045)                     # a monoculture corner
+# a closed square polygon around (lon,lat), half-size h degrees → a one-ring Poly
+poly(lon, lat, h) = CyclingRouter.Poly([CyclingRouter.Ring([
+    (lon-h, lat-h), (lon+h, lat-h), (lon+h, lat+h), (lon-h, lat+h), (lon-h, lat-h)])])
 
-    @testset "diversity: mosaic > monoculture, water bonus" begin
-        nature = [(NAT_FOREST, A), (NAT_WATER_AREA, A), (NAT_MEADOW, A),  # 3 categories + water at A
-                  (NAT_FOREST, B)]                                       # forest only at B
-        field = build_diversity_field(bbox, nature; cell_m=100.0)
-        @test scenic_score(field, A) > scenic_score(field, B)
-        @test 0f0 <= scenic_score(field, B) <= 1f0
-        # water bonus: same single forest with vs without an adjacent water feature
-        f_dry = build_diversity_field(bbox, [(NAT_FOREST, A)]; cell_m=100.0)
-        f_wet = build_diversity_field(bbox, [(NAT_FOREST, A), (NAT_WATER_LINE, A)]; cell_m=100.0)
-        @test scenic_score(f_wet, A) > scenic_score(f_dry, A)
+const ALON, ALAT = 16.005, 52.005
+nf(areas; lines=CyclingRouter.Ring[], lm=Coord[], parks=CyclingRouter.Poly[], nps=CyclingRouter.Poly[]) =
+    NatureFeatures(areas, lines, lm, parks, nps, City[])
+
+@testset "scenic fields" begin
+    bbox = BBox(52.0, 16.0, 52.05, 16.05)
+    at = Coord(ALAT, ALON)
+
+    @testset "mosaic score interpolation" begin
+        @test CyclingRouter._mosaic_score(0) == 0f0
+        @test CyclingRouter._mosaic_score(1) ≈ 0.22f0
+        @test CyclingRouter._mosaic_score(2) ≈ 0.43f0
+        @test CyclingRouter._mosaic_score(3) ≈ 0.80f0
+        @test CyclingRouter._mosaic_score(1.5) ≈ 0.325f0   # halfway between 0.22 and 0.43
+        @test CyclingRouter._mosaic_score(9) ≈ 1.0f0       # saturates
     end
 
-    @testset "diversity: empty → zero" begin
-        field = build_diversity_field(bbox, Tuple{NatureCategory,Coord}[]; cell_m=100.0)
-        @test all(==(0f0), field.score)
+    @testset "polygon fill marks interior" begin
+        occ = falses(120, 120)
+        grid = CyclingRouter._grid_dims(bbox, 50.0)
+        CyclingRouter._fill_polygon!(occ, poly(ALON, ALAT, 0.004), grid)
+        i = CyclingRouter._cell_i(grid[1], grid[3], grid[5], ALAT)
+        j = CyclingRouter._cell_j(grid[2], grid[4], grid[6], ALON)
+        @test occ[i, j]                                    # centre filled
+        @test !occ[1, 1]                                   # far corner empty
+    end
+
+    @testset "mosaic: N close types → anchor score" begin
+        f1 = build_nature_field(bbox, nf([(NAT_FOREST, poly(ALON,ALAT,0.004))]); cell_m=50.0)
+        f3 = build_nature_field(bbox, nf([(NAT_FOREST, poly(ALON,ALAT,0.004)),
+                                          (NAT_WATER_AREA, poly(ALON,ALAT,0.004)),
+                                          (NAT_MEADOW, poly(ALON,ALAT,0.004))]); cell_m=50.0)
+        @test scenic_score(f1, at) ≈ 0.22f0 atol=0.03      # 1 type on spot
+        @test scenic_score(f3, at) ≈ 0.80f0 atol=0.03      # 3 types on spot
+        @test scenic_score(f3, at) > scenic_score(f1, at)
+    end
+
+    @testset "bonuses stack on the mosaic" begin
+        base = build_nature_field(bbox, nf([(NAT_FOREST, poly(ALON,ALAT,0.004))]); cell_m=50.0)
+        vp   = build_nature_field(bbox, nf([(NAT_FOREST, poly(ALON,ALAT,0.004))]; lm=[at]); cell_m=50.0)
+        np   = build_nature_field(bbox, nf([(NAT_FOREST, poly(ALON,ALAT,0.004))]; nps=[poly(ALON,ALAT,0.004)]); cell_m=50.0)
+        @test scenic_score(vp, at) ≈ 0.22f0 + 0.31f0 atol=0.04   # forest + viewpoint
+        @test scenic_score(np, at) ≈ 0.22f0 + 0.18f0 atol=0.04   # forest + national park
+        @test scenic_score(vp, at) > scenic_score(base, at)
+    end
+
+    @testset "empty → zero" begin
+        f = build_nature_field(bbox, nf(Tuple{NatureCategory,CyclingRouter.Poly}[]); cell_m=50.0)
+        @test all(==(0f0), f.score)
     end
 
     @testset "quietness: near busy road / city is less quiet" begin
-        busy = [(2.0, A)]                          # a motorway-class road at A
+        busy = [(2.0, at)]
         qf = build_quietness_field(bbox, busy, City[]; cell_m=100.0, busy_decay_m=700.0)
-        @test scenic_score(qf, A) < scenic_score(qf, B)     # A is right on the busy road
-        @test scenic_score(qf, A) < 0.2f0
-
-        cityf = build_quietness_field(bbox, Tuple{Float64,Coord}[], [City(B, 2.0)]; cell_m=100.0)
-        @test scenic_score(cityf, B) < scenic_score(cityf, A)   # B is at the city
+        @test scenic_score(qf, at) < scenic_score(qf, Coord(52.045, 16.045))
+        cityf = build_quietness_field(bbox, Tuple{Float64,Coord}[], [City(Coord(52.045,16.045), 2.0)]; cell_m=100.0)
+        @test scenic_score(cityf, Coord(52.045,16.045)) < scenic_score(cityf, at)
     end
 
     @testset "quietness: nothing busy → all quiet" begin
