@@ -8,7 +8,7 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v4"   # v4: nature 50 m (precise) + quietness 100 m (coarser)
+const SCENIC_PARAMS_VERSION = "fields-v5"   # v5: nature 25 m + proximity-decay diversity; quietness 250 m
 
 "Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots."
 struct ScenicIngredients

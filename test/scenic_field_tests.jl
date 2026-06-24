@@ -9,7 +9,7 @@ using Test
     @testset "diversity: mosaic > monoculture, water bonus" begin
         nature = [(NAT_FOREST, A), (NAT_WATER_AREA, A), (NAT_MEADOW, A),  # 3 categories + water at A
                   (NAT_FOREST, B)]                                       # forest only at B
-        field = build_diversity_field(bbox, nature; cell_m=100.0, radius_m=800.0)
+        field = build_diversity_field(bbox, nature; cell_m=100.0)
         @test scenic_score(field, A) > scenic_score(field, B)
         @test 0f0 <= scenic_score(field, B) <= 1f0
         # water bonus: same single forest with vs without an adjacent water feature

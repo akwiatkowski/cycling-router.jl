@@ -21,48 +21,58 @@ const QUANT_SCALE = 1_000_000
 # ── Scenic field resolution — TILE PRECISION ───────────────────────────────────────────────
 
 """
-NATURE / diversity field cell size, in meters — kept **precise** (50 m). A scenic *mosaic*
+NATURE / diversity field cell size, in meters — **precise** (25 m). A scenic *mosaic*
 (forest beside water beside meadow) changes over short distances, and the per-edge diversity
-ingredient is sampled from this field, so it needs fine cells. Halving the cell quadruples the
-cell count (build time + memory); coarser cells blur category boundaries and weaken the routing
-signal.
+ingredient is sampled from this field. Cost scales with `(1/cell)²`, so 25 m suits framing a
+city/region in the preview; framing a very large area becomes heavy (the cost estimate reflects
+time but not this blow-up).
 """
-const NATURE_FIELD_CELL_M = 50.0
+const NATURE_FIELD_CELL_M = 25.0
 
 """
-QUIETNESS field cell size, in meters — deliberately **coarser** than nature (100 m). Quietness
-varies *slowly* in space: distance to a national road or a city changes over hundreds of meters,
-not tens, so it does not need nature's precision. The coarser grid is also much cheaper — the
-busy-road splat cost scales with `(1/cell)²`. Only go finer if quiet/loud edges look mislabelled.
+QUIETNESS field cell size, in meters — deliberately **coarse** (250 m, 10× nature's cell).
+Quietness varies *slowly* in space: distance to a national road or a city changes over hundreds
+of meters, not tens, so it needs none of nature's precision. The coarse grid is also far cheaper
+— the busy-road splat cost scales with `(1/cell)²`. Go finer only if quiet/loud edges look wrong.
 """
-const QUIET_FIELD_CELL_M = 100.0
+const QUIET_FIELD_CELL_M = 250.0
 
 # ── Scenic field DISPLAY (preview heatmap) ─────────────────────────────────────────────────
 
 """
-Downsampling stride for the heatmap GeoJSON. The displayed cell = `stride × field cell`
-(e.g. `3 × 50 m = 150 m` for nature, `3 × 100 m = 300 m` for quietness). Larger → fewer polygons
-(faster map) but a blockier heatmap; 1 shows the field at full resolution.
+Target displayed heatmap cell size, meters. The GeoJSON downsamples each field to roughly this
+(stride = round(display / field cell)), so the map stays legible and light regardless of the
+underlying field precision (nature 25 m and quietness 250 m both render at ~150 m cells). Larger
+→ fewer polygons / blockier; smaller → finer / heavier.
 """
-const FIELD_DISPLAY_STRIDE = 3
+const FIELD_DISPLAY_CELL_M = 150.0
 
 "Heatmap cells scoring below this are omitted from the GeoJSON, keeping near-zero areas clear."
 const FIELD_DISPLAY_MIN_SCORE = 0.05
 
-# ── Diversity scoring (ported from the Go `cellRichness`) ──────────────────────────────────
+# ── Diversity scoring ──────────────────────────────────────────────────────────────────────
+# Diversity = a weighted blend of how CLOSE several DISTINCT nature categories are. Per category
+# the contribution is `weight × exp(−distance/decay)`, so a category only counts when genuinely
+# nearby — a single distant patch barely registers. This is what stops the score saturating to ~1
+# everywhere (the old hard "any feature within 800 m" flag did, because green Poland always has
+# several categories within 800 m). A cell scores high only where a real mosaic sits close.
 
 """
-Radius, meters, within which distinct nature categories count toward a cell's diversity.
-Larger → a cell scores for variety found farther away (broad mosaics); smaller → only a very
-local mix counts.
+Proximity decay, meters, for a nature category's contribution: `exp(−dist/decay)` ≈ 1 at the
+feature, ~0.37 at one decay, ~0.14 at two. Smaller → only a very local mosaic scores (sharper,
+less saturated); larger → broader mosaics count (more saturated).
 """
-const DIVERSITY_RADIUS_M = 800.0
+const DIVERSITY_DECAY_M = 150.0
+
+"Extra weight added (× nearest-water proximity) when water is close — water is the standout feature."
+const WATER_BONUS = 1.0
 
 """
-Richness normaliser: the cell's summed category weight is divided by this and clamped to [0,1].
-Larger → the field reads lower (more distinct categories needed to saturate toward 1).
+Richness normaliser: `(Σ weighted proximities + water bonus) / scale`, clamped to [0,1]. Tuned so
+a genuine multi-category mosaic approaches 1 while ordinary single-category areas stay low. Raise
+if the field still reads too high; lower if good areas never reach the top of the ramp.
 """
-const DIVERSITY_SCALE = 8.0
+const DIVERSITY_SCALE = 5.0
 
 # ── Quietness scoring ──────────────────────────────────────────────────────────────────────
 

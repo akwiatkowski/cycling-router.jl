@@ -88,14 +88,16 @@ function scenic_score(field::ScalarField, c::Coord)
 end
 
 """
-    build_diversity_field(bbox, nature; cell_m=100, radius_m=800, scale=8) -> DiversityField
+    build_diversity_field(bbox, nature; cell_m, decay_m=DIVERSITY_DECAY_M, scale=DIVERSITY_SCALE) -> DiversityField
 
-Richness raster: for each nature category, mark cells within `radius_m` of any feature of that
-category (rasterize → distance transform → threshold), sum category weights, add a +1 bonus
-where water is present, and normalize by `scale`. A point near several categories scores high.
+Richness raster via PROXIMITY DECAY (not a hard radius). For each nature category, distance-
+transform its occupancy, then each cell gets `weight × exp(−dist/decay)` — so a category counts
+only where it's genuinely close. Sum across categories, add `WATER_BONUS ×` nearest-water
+proximity, normalize by `scale`. A cell scores high only where several DISTINCT categories sit
+close together — which is what keeps the score from saturating everywhere.
 """
 function build_diversity_field(bbox::BBox, nature::Vector{Tuple{NatureCategory,Coord}};
-                               cell_m::Real = NATURE_FIELD_CELL_M, radius_m::Real = DIVERSITY_RADIUS_M,
+                               cell_m::Real = NATURE_FIELD_CELL_M, decay_m::Real = DIVERSITY_DECAY_M,
                                scale::Real = DIVERSITY_SCALE)
     min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
     ci(lat) = _cell_i(min_lat, cell_lat, nlat, lat)
@@ -108,24 +110,22 @@ function build_diversity_field(bbox::BBox, nature::Vector{Tuple{NatureCategory,C
     end
 
     richness = zeros(Float32, nlat, nlon)
-    water = falses(nlat, nlon)
-    thresh = radius_m / cell_m
+    water = zeros(Float32, nlat, nlon)
     for (cat, m) in occ
         any(m) || continue
         d = _chamfer_dt(m)
         w = Float32(NATURE_CATEGORY_WEIGHT[cat])
         iswater = is_water(cat)
         @inbounds for idx in eachindex(richness)
-            if d[idx] <= thresh
-                richness[idx] += w
-                iswater && (water[idx] = true)
-            end
+            pres = Float32(exp(-(d[idx] * cell_m) / decay_m))   # ≈1 only when this category is close
+            richness[idx] += w * pres
+            iswater && water[idx] < pres && (water[idx] = pres)
         end
     end
 
     score = Matrix{Float32}(undef, nlat, nlon)
     @inbounds for idx in eachindex(score)
-        r = richness[idx] + (water[idx] ? 1.0f0 : 0.0f0)
+        r = richness[idx] + Float32(WATER_BONUS) * water[idx]
         score[idx] = clamp(r / Float32(scale), 0f0, 1f0)
     end
     return DiversityField(min_lat, min_lon, cell_lat, cell_lon, Float64(cell_m), nlat, nlon, score)
