@@ -69,10 +69,15 @@ nf(areas; lines=CyclingRouter.Ring[], lm=Coord[], parks=CyclingRouter.Poly[], np
         @test all(==(1f0), qf.score)
     end
 
-    @testset "terrain: flat / no SRTM tile → zero, in range" begin
-        tf = build_terrain_field(BBox(0.1, 0.1, 0.2, 0.2); cell_m=100.0)   # no tile at (0,0)
-        @test all(==(0f0), tf.score)
-        @test tf isa TerrainField
+    @testset "terrain: slope from elevation, capped at 10%" begin
+        b = BBox(0.1, 0.1, 0.3, 0.3)
+        flat = build_terrain_field(b; cell_m=100.0, elev=(lat,lon)->0.0, smooth=false)
+        @test flat isa TerrainField && all(==(0f0), flat.score)
+        # constant 5% slope northward: 5566 m per degree lat ⇒ 5566/111320 ≈ 0.05 rise/run
+        five = build_terrain_field(b; cell_m=100.0, elev=(lat,lon)->5566.0*lat, smooth=false)
+        @test isapprox(five.score[div(five.nlat,2), div(five.nlon,2)], 0.5f0; atol=0.03)  # 5%/10% cap
+        steep = build_terrain_field(b; cell_m=100.0, elev=(lat,lon)->50000.0*lat, smooth=false)
+        @test maximum(steep.score) == 1f0                                                  # capped at 10%
     end
 
     @testset "elevation reads a real SRTM tile when present" begin

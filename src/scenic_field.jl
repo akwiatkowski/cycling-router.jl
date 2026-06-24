@@ -232,18 +232,22 @@ Ruggedness raster: sample SRTM elevation on the grid, take the local slope (cent
 gradient magnitude, meters per meter), and map `clamp(slope/slope_cap, 0, 1)`. Hillier ground →
 higher; flat plains → ~0. This is *relative* height change, never absolute elevation.
 """
-function build_terrain_field(bbox::BBox; cell_m::Real = TERRAIN_FIELD_CELL_M, slope_cap::Real = TERRAIN_SLOPE_CAP)
+function build_terrain_field(bbox::BBox; cell_m::Real = TERRAIN_FIELD_CELL_M, slope_cap::Real = TERRAIN_SLOPE_CAP,
+                             elev::Function = elevation_at, smooth::Bool = true)
     min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
     E = Matrix{Float64}(undef, nlat, nlon)
     @inbounds for j in 1:nlon, i in 1:nlat
-        E[i, j] = elevation_at(min_lat + (i - 0.5) * cell_lat, min_lon + (j - 0.5) * cell_lon)
+        E[i, j] = elev(min_lat + (i - 0.5) * cell_lat, min_lon + (j - 0.5) * cell_lon)
     end
-    # 3×3 box blur to suppress SRTM surface noise (buildings / tree canopy) before taking slope
-    Es = Matrix{Float64}(undef, nlat, nlon)
-    @inbounds for j in 1:nlon, i in 1:nlat
-        im = max(1, i - 1); ip = min(nlat, i + 1)
-        jm = max(1, j - 1); jp = min(nlon, j + 1)
-        Es[i, j] = (E[im,jm]+E[im,j]+E[im,jp]+E[i,jm]+E[i,j]+E[i,jp]+E[ip,jm]+E[ip,j]+E[ip,jp]) / 9
+    # 3×3 box blur to suppress surface noise (SRTM buildings/canopy). Skip for bare-earth (GUGiK).
+    Es = E
+    if smooth
+        Es = Matrix{Float64}(undef, nlat, nlon)
+        @inbounds for j in 1:nlon, i in 1:nlat
+            im = max(1, i - 1); ip = min(nlat, i + 1)
+            jm = max(1, j - 1); jp = min(nlon, j + 1)
+            Es[i, j] = (E[im,jm]+E[im,j]+E[im,jp]+E[i,jm]+E[i,j]+E[i,jp]+E[ip,jm]+E[ip,j]+E[ip,jp]) / 9
+        end
     end
     score = zeros(Float32, nlat, nlon)
     @inbounds for j in 1:nlon, i in 1:nlat

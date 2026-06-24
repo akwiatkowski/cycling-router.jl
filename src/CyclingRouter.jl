@@ -88,7 +88,7 @@ export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, 
        NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, is_park, is_national_park, is_landmark
 export ScalarField, DiversityField, QuietnessField, TerrainField,
        build_nature_field, build_quietness_field, build_terrain_field, scenic_score, elevation_at
-export fetch_region_dtm, dtm_cache_dir, DTM_DEFAULT_RESOLUTION_M
+export fetch_region_dtm, dtm_cache_dir, DTM_DEFAULT_RESOLUTION_M, DTMGrid, load_dtm_grid, sample_dtm
 export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
        load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION,
        build_region_full, load_scenic_field

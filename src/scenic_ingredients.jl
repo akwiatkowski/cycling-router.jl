@@ -8,7 +8,7 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v7"   # v7: third ingredient — terrain (hilly-ness)
+const SCENIC_PARAMS_VERSION = "fields-v8"   # v8: terrain from GUGiK bare-earth DTM (SRTM fallback)
 
 """
 Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots. THREE
@@ -140,7 +140,15 @@ function build_region_scenic(root::AbstractString, region::Region;
         report("build nature / quietness / terrain fields")
         divf = build_nature_field(region.bbox, feat)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
-        tf = build_terrain_field(region.bbox)
+        # Terrain from GUGiK bare-earth DTM (no blur needed); fall back to SRTM if unavailable.
+        tf = try
+            dtm = load_dtm_grid(fetch_region_dtm(region.bbox))
+            build_terrain_field(region.bbox; smooth = false,
+                elev = (lat, lon) -> (v = sample_dtm(dtm, lat, lon); isnan(v) ? elevation_at(lat, lon) : v))
+        catch err
+            @warn "GUGiK DTM unavailable; terrain from SRTM" exception = err
+            build_terrain_field(region.bbox)
+        end
         report("sample per-edge scenic ingredients")
         dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf, tf))
         dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)
