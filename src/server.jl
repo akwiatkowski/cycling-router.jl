@@ -24,7 +24,7 @@ const PREVIEW_HTML = raw"""<!DOCTYPE html>
 :root{
   --sky:#3a8fc4;--sky-deep:#235d86;--sky-pale:#e3f0f8;
   --grass:#5f9a37;--grass-deep:#3d6b28;--grass-pale:#e7efd6;
-  --wheat:#e2c66f;--wheat-deep:#c39a3f;--cream:#f4eede;--paper:#fbf7ec;
+  --wheat:#e2c66f;--wheat-deep:#c39a3f;--wheat-pale:#efe6cf;--earth:#7d4f25;--cream:#f4eede;--paper:#fbf7ec;
   --ink:#27331c;--ink-soft:#6c7359;--line:#e7dec7;--card:#fffdf6;
   --shadow:0 8px 26px -12px rgba(39,51,28,.4);
 }
@@ -99,6 +99,7 @@ details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(-
 .chip .v{font-family:'Fraunces',serif;font-weight:600;font-size:19px}
 .chip.div{background:var(--grass-pale)}.chip.div .v{color:var(--grass-deep)}
 .chip.qui{background:var(--sky-pale)}.chip.qui .v{color:var(--sky-deep)}
+.chip.ter{background:var(--wheat-pale)}.chip.ter .v{color:var(--earth)}
 .surf{margin-top:12px}
 .surf .s{display:flex;align-items:center;gap:9px;margin:6px 0;font-size:12px}
 .surf .s b{font-weight:600;width:82px;text-transform:capitalize}
@@ -126,10 +127,11 @@ details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(-
 
   <section class="card">
     <div class="head"><div class="num">2</div><h2>Scenic field</h2></div>
-    <p class="hint">How the area scores. <b>Diversity</b> = a mosaic of nature; <b>Quietness</b> = away from traffic.</p>
+    <p class="hint">Three independent layers — <b>Diversity</b> (nature mosaic), <b>Quietness</b> (away from traffic), <b>Terrain</b> (hilly).</p>
     <div class="seg" id="seg">
       <button data-layer="diversity">Diversity</button>
       <button data-layer="quiet">Quietness</button>
+      <button data-layer="terrain">Terrain</button>
       <button data-layer="off" class="on">Off</button>
     </div>
     <div class="legend" id="legend"><div class="ramp" id="ramp"></div><div class="lbl"><span id="lo"></span><span id="hi"></span></div></div>
@@ -167,7 +169,8 @@ map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-left')
 const fc=f=>({type:'FeatureCollection',features:f});
 const RAMPS={
   diversity:{stops:[[0,'#efe3b8'],[0.4,'#cdd98f'],[0.7,'#8db257'],[1,'#3d6b28']],lo:'sparse',hi:'rich mosaic'},
-  quiet:{stops:[[0,'#e0a04a'],[0.4,'#ecd9a6'],[0.7,'#a9d2e6'],[1,'#2f86bd']],lo:'busy',hi:'quiet'}};
+  quiet:{stops:[[0,'#e0a04a'],[0.4,'#ecd9a6'],[0.7,'#a9d2e6'],[1,'#2f86bd']],lo:'busy',hi:'quiet'},
+  terrain:{stops:[[0,'#eee7d2'],[0.5,'#cdab73'],[1,'#7d4f25']],lo:'flat',hi:'hilly'}};
 const rampExpr=s=>['interpolate',['linear'],['get','score'],...s.flat()];
 const rampCss=s=>'linear-gradient(90deg,'+s.map(p=>p[1]+' '+(p[0]*100)+'%').join(',')+')';
 let region=null,A=null,B=null,mA=null,mB=null,pick=null,lastRoute=null;
@@ -250,7 +253,10 @@ $('route').onclick=async()=>{
 };
 function renderResult(pr){
   let h='<div class="dist">'+pr.length_km+'<span>km · '+pr.profile+'</span></div>';
-  if(pr.diversity!==undefined)h+='<div class="chips"><div class="chip div"><div class="k">diversity</div><div class="v">'+pr.diversity.toFixed(2)+'</div></div><div class="chip qui"><div class="k">quietness</div><div class="v">'+pr.quiet.toFixed(2)+'</div></div></div>';
+  if(pr.diversity!==undefined)h+='<div class="chips">'+
+    '<div class="chip div"><div class="k">diversity</div><div class="v">'+pr.diversity.toFixed(2)+'</div></div>'+
+    '<div class="chip qui"><div class="k">quietness</div><div class="v">'+pr.quiet.toFixed(2)+'</div></div>'+
+    '<div class="chip ter"><div class="k">hilly</div><div class="v">'+(pr.terrain!==undefined?pr.terrain.toFixed(2):'–')+'</div></div></div>';
   const tot=Object.values(pr.surface_km).reduce((a,b)=>a+b,0)||1;
   h+='<div class="surf">'+Object.entries(pr.surface_km).sort((a,b)=>b[1]-a[1]).map(e=>
     '<div class="s"><b>'+e[0].toLowerCase()+'</b><i style="width:'+Math.max(5,e[1]/tot*150)+'px"></i><u>'+e[1]+' km</u></div>').join('')+'</div>';
@@ -284,6 +290,7 @@ function _route_geojson(r::Route)
     )
     isnan(r.diversity) || (props["diversity"] = round(r.diversity, digits = 3))
     isnan(r.quiet) || (props["quiet"] = round(r.quiet, digits = 3))
+    isnan(r.terrain) || (props["terrain"] = round(r.terrain, digits = 3))
     return Dict("type" => "Feature",
                 "geometry" => Dict("type" => "LineString", "coordinates" => coords),
                 "properties" => props)

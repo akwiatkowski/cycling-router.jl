@@ -20,6 +20,7 @@ struct Route
     highway_m::Dict{HighwayClass,Float64}
     diversity::Float64       # mean per-edge diversity along the route (NaN if no scenic data)
     quiet::Float64           # mean per-edge quietness (NaN if no scenic data)
+    terrain::Float64         # mean per-edge hilly-ness (NaN if no scenic data)
 end
 
 """
@@ -54,18 +55,20 @@ function materialize_route(g::RoadGraph, path::PathResult, profile_name::Abstrac
         surface_m[sc] = get(surface_m, sc, 0.0) + L
         highway_m[hc] = get(highway_m, hc, 0.0) + L
     end
-    diversity = quiet = NaN
+    diversity = quiet = terrain = NaN
     if scenic !== nothing && !isempty(path.edges)
-        sd = sq = 0.0
+        sd = sq = st = 0.0
         for e in path.edges
             sd += scenic.diversity[e]
             sq += scenic.quiet[e]
+            st += scenic.terrain[e]
         end
         diversity = sd / length(path.edges)
         quiet = sq / length(path.edges)
+        terrain = st / length(path.edges)
     end
     return Route(route_geometry(g, path), path.length_m, path.cost, String(profile_name),
-                 surface_m, highway_m, diversity, quiet)
+                 surface_m, highway_m, diversity, quiet, terrain)
 end
 
 """

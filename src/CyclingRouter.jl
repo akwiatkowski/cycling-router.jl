@@ -34,10 +34,12 @@ include("osm.jl")
 include("substrate.jl")
 include("ingest.jl")
 
-# Phase 7 — scenic layer.
-#   scenic.jl       : extract nature areas + scenic POIs (the raster's raw material)
-#   scenic_field.jl : rasterize → distance-decay → per-cell scenic score
+# Phase 7/10 — scenic layers (three independent values: nature diversity, quietness, hilly-ness).
+#   scenic.jl       : extract nature areas + POIs + protected land + cities
+#   elevation.jl    : SRTM HGT reader (for the terrain/relief field)
+#   scenic_field.jl : rasterize → per-cell diversity / quietness / terrain scores
 include("scenic.jl")
+include("elevation.jl")
 include("scenic_field.jl")
 
 # Phase 3 — contracted base-cost CSR road graph.
@@ -83,7 +85,8 @@ export scenic_features, NatureFeatures, City, busy_road_penalty, region_to_geojs
        SCENIC_FILTER, SCENIC_FILTER_VERSION
 export NatureCategory, NAT_WATER_LINE, NAT_WATER_AREA, NAT_WETLAND, NAT_FOREST, NAT_MEADOW,
        NAT_SCRUB, NAT_ORCHARD, nature_category, is_water, is_park, is_national_park, is_landmark
-export ScalarField, DiversityField, QuietnessField, build_nature_field, build_quietness_field, scenic_score
+export ScalarField, DiversityField, QuietnessField, TerrainField,
+       build_nature_field, build_quietness_field, build_terrain_field, scenic_score, elevation_at
 export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
        load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION,
        build_region_full, load_scenic_field

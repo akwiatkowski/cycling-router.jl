@@ -68,4 +68,18 @@ nf(areas; lines=CyclingRouter.Ring[], lm=Coord[], parks=CyclingRouter.Poly[], np
         qf = build_quietness_field(bbox, Tuple{Float64,Coord}[], City[]; cell_m=100.0)
         @test all(==(1f0), qf.score)
     end
+
+    @testset "terrain: flat / no SRTM tile → zero, in range" begin
+        tf = build_terrain_field(BBox(0.1, 0.1, 0.2, 0.2); cell_m=100.0)   # no tile at (0,0)
+        @test all(==(0f0), tf.score)
+        @test tf isa TerrainField
+    end
+
+    @testset "elevation reads a real SRTM tile when present" begin
+        if isfile(joinpath(CyclingRouter.srtm_dir(), "N52E016.hgt.gz"))
+            @test 0 < elevation_at(52.4, 16.9) < 400      # Poznań ≈ 75 m
+        else
+            @test elevation_at(52.4, 16.9) == 0.0          # graceful when absent
+        end
+    end
 end

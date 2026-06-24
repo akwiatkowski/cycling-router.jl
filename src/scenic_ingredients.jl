@@ -8,36 +8,42 @@
 import Mmap
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v6"   # v6: osmium-export areas (filled, relations), mosaic + bonuses
+const SCENIC_PARAMS_VERSION = "fields-v7"   # v7: third ingredient — terrain (hilly-ness)
 
-"Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots."
+"""
+Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots. THREE
+independent values, never composited: nature `diversity`, `quiet`, and `terrain` (hilly-ness).
+"""
 struct ScenicIngredients
     diversity::Vector{Float32}
     quiet::Vector{Float32}
+    terrain::Vector{Float32}
 end
 
 """
-    build_scenic_ingredients(g, div, qf) -> ScenicIngredients
+    build_scenic_ingredients(g, div, qf, tf) -> ScenicIngredients
 
-For each edge, average the diversity and quietness fields over the edge's polyline geometry.
+For each edge, average the diversity, quietness, and terrain fields over its polyline geometry.
 """
-function build_scenic_ingredients(g::RoadGraph, div::DiversityField, qf::QuietnessField)
+function build_scenic_ingredients(g::RoadGraph, div::DiversityField, qf::QuietnessField, tf::TerrainField)
     m = n_edges(g)
     diversity = Vector{Float32}(undef, m)
     quiet = Vector{Float32}(undef, m)
+    terrain = Vector{Float32}(undef, m)
     for e in 1:m
         pts = edge_geometry(g, e)
-        sd = 0f0
-        sq = 0f0
+        sd = sq = st = 0f0
         for c in pts
             sd += scenic_score(div, c)
             sq += scenic_score(qf, c)
+            st += scenic_score(tf, c)
         end
         n = max(1, length(pts))
         diversity[e] = sd / n
         quiet[e] = sq / n
+        terrain[e] = st / n
     end
-    return ScenicIngredients(diversity, quiet)
+    return ScenicIngredients(diversity, quiet, terrain)
 end
 
 """
@@ -57,8 +63,9 @@ function write_scenic_files(dir::AbstractString, ing::ScenicIngredients)
     mkpath(dir)
     open(io -> write(io, ing.diversity), joinpath(dir, "diversity.f32"), "w")
     open(io -> write(io, ing.quiet), joinpath(dir, "quiet.f32"), "w")
+    open(io -> write(io, ing.terrain), joinpath(dir, "terrain.f32"), "w")
     return Dict{String,Any}("n_edges" => length(ing.diversity),
-                            "bytes" => sizeof(ing.diversity) + sizeof(ing.quiet))
+                            "bytes" => sizeof(ing.diversity) + sizeof(ing.quiet) + sizeof(ing.terrain))
 end
 
 # Persist a field's score raster (column-major) + its grid geometry (for the preview heatmap).
@@ -82,8 +89,8 @@ function load_scenic_field(root::AbstractString, region::Region; source_pbf::Abs
     st = status(root, sspec)
     st.valid || error("no scenic artifact for $(region.name) — build it first")
     meta = read_meta(joinpath(st.dir, "meta.json"))
-    key = layer === :quiet ? :field_quiet : :field_diversity
-    fname = layer === :quiet ? "field_quiet.f32" : "field_diversity.f32"
+    key = layer === :quiet ? :field_quiet : layer === :terrain ? :field_terrain : :field_diversity
+    fname = layer === :quiet ? "field_quiet.f32" : layer === :terrain ? "field_terrain.f32" : "field_diversity.f32"
     d = meta[key]
     n = Int(d.nlat) * Int(d.nlon)
     scores = open(io -> Mmap.mmap(io, Vector{Float32}, n), joinpath(st.dir, fname), "r")
@@ -94,13 +101,8 @@ end
 
 "mmap the scenic ingredient arrays back from `dir`."
 function load_scenic_files(dir::AbstractString)
-    d = joinpath(dir, "diversity.f32")
-    q = joinpath(dir, "quiet.f32")
-    nd = filesize(d) ÷ sizeof(Float32)
-    nq = filesize(q) ÷ sizeof(Float32)
-    diversity = open(io -> Mmap.mmap(io, Vector{Float32}, nd), d, "r")
-    quiet = open(io -> Mmap.mmap(io, Vector{Float32}, nq), q, "r")
-    return ScenicIngredients(diversity, quiet)
+    mv(name) = (p = joinpath(dir, name); open(io -> Mmap.mmap(io, Vector{Float32}, filesize(p) ÷ sizeof(Float32)), p, "r"))
+    return ScenicIngredients(mv("diversity.f32"), mv("quiet.f32"), mv("terrain.f32"))
 end
 
 """
@@ -135,14 +137,15 @@ function build_region_scenic(root::AbstractString, region::Region;
             end
         end
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
-        report("build nature + quietness fields")
-        # Nature precise (NATURE_FIELD_CELL_M), quietness coarse (QUIET_FIELD_CELL_M).
+        report("build nature / quietness / terrain fields")
         divf = build_nature_field(region.bbox, feat)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
+        tf = build_terrain_field(region.bbox)
         report("sample per-edge scenic ingredients")
-        dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf))
+        dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf, tf))
         dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)
         dims["field_quiet"] = _write_field(dir, "field_quiet.f32", qf)
+        dims["field_terrain"] = _write_field(dir, "field_terrain.f32", tf)
         dims["area_km2"] = round(a, digits = 2)
         dims["build_seconds"] = round(time() - t0, digits = 2)
         dims

@@ -35,6 +35,17 @@ struct QuietnessField <: ScalarField
     score::Matrix{Float32}
 end
 
+struct TerrainField <: ScalarField
+    min_lat::Float64
+    min_lon::Float64
+    cell_lat::Float64
+    cell_lon::Float64
+    cell_m::Float64
+    nlat::Int
+    nlon::Int
+    score::Matrix{Float32}
+end
+
 # 2-pass chamfer distance transform: distance (cell units) to the nearest `true` cell.
 function _chamfer_dt(occ::BitMatrix)
     n, m = size(occ)
@@ -212,6 +223,38 @@ function build_nature_field(bbox::BBox, nf::NatureFeatures; cell_m::Real = NATUR
         score[idx] = clamp(s, 0f0, 1f0)
     end
     return DiversityField(min_lat, min_lon, cell_lat, cell_lon, Float64(cell_m), nlat, nlon, score)
+end
+
+"""
+    build_terrain_field(bbox; cell_m=TERRAIN_FIELD_CELL_M, slope_cap=TERRAIN_SLOPE_CAP) -> TerrainField
+
+Ruggedness raster: sample SRTM elevation on the grid, take the local slope (central-difference
+gradient magnitude, meters per meter), and map `clamp(slope/slope_cap, 0, 1)`. Hillier ground →
+higher; flat plains → ~0. This is *relative* height change, never absolute elevation.
+"""
+function build_terrain_field(bbox::BBox; cell_m::Real = TERRAIN_FIELD_CELL_M, slope_cap::Real = TERRAIN_SLOPE_CAP)
+    min_lat, min_lon, cell_lat, cell_lon, nlat, nlon = _grid_dims(bbox, cell_m)
+    E = Matrix{Float64}(undef, nlat, nlon)
+    @inbounds for j in 1:nlon, i in 1:nlat
+        E[i, j] = elevation_at(min_lat + (i - 0.5) * cell_lat, min_lon + (j - 0.5) * cell_lon)
+    end
+    # 3×3 box blur to suppress SRTM surface noise (buildings / tree canopy) before taking slope
+    Es = Matrix{Float64}(undef, nlat, nlon)
+    @inbounds for j in 1:nlon, i in 1:nlat
+        im = max(1, i - 1); ip = min(nlat, i + 1)
+        jm = max(1, j - 1); jp = min(nlon, j + 1)
+        Es[i, j] = (E[im,jm]+E[im,j]+E[im,jp]+E[i,jm]+E[i,j]+E[i,jp]+E[ip,jm]+E[ip,j]+E[ip,jp]) / 9
+    end
+    score = zeros(Float32, nlat, nlon)
+    @inbounds for j in 1:nlon, i in 1:nlat
+        im = max(1, i - 1); ip = min(nlat, i + 1)
+        jm = max(1, j - 1); jp = min(nlon, j + 1)
+        dz_dy = (Es[ip, j] - Es[im, j]) / ((ip - im) * cell_m)   # rise/run (lat axis)
+        dz_dx = (Es[i, jp] - Es[i, jm]) / ((jp - jm) * cell_m)   # rise/run (lon axis)
+        slope = sqrt(dz_dx^2 + dz_dy^2)
+        score[i, j] = clamp(Float32(slope / slope_cap), 0f0, 1f0)
+    end
+    return TerrainField(min_lat, min_lon, cell_lat, cell_lon, Float64(cell_m), nlat, nlon, score)
 end
 
 """

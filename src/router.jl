@@ -49,12 +49,12 @@ penalized), so the haversine heuristic stays admissible. `src == dst` is a trivi
 """
 function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer;
                scenic = nothing, adventurousness::Real = 0.0,
-               diversity_w::Real = 1.0, quiet_w::Real = 1.0)
+               diversity_w::Real = 1.0, quiet_w::Real = 1.0, terrain_w::Real = TERRAIN_WEIGHT)
     (1 <= src <= g.n_nodes && 1 <= dst <= g.n_nodes) || throw(BoundsError(g, (src, dst)))
     src == dst && return PathResult([Int(src)], Int[], 0.0, 0.0)
 
     use_scenic = scenic !== nothing && adventurousness > 0
-    wsum = diversity_w + quiet_w
+    wsum = diversity_w + quiet_w + terrain_w
 
     tlat, tlon = dequantize(g.lat[dst]), dequantize(g.lon[dst])
     h(v) = haversine(dequantize(g.lat[v]), dequantize(g.lon[v]), tlat, tlon)
@@ -79,7 +79,8 @@ function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer;
             isinf(c) && continue                    # forbidden by profile
             if use_scenic
                 boring = (diversity_w * (1.0 - scenic.diversity[e]) +
-                          quiet_w * (1.0 - scenic.quiet[e])) / wsum
+                          quiet_w * (1.0 - scenic.quiet[e]) +
+                          terrain_w * (1.0 - scenic.terrain[e])) / wsum
                 c *= 1.0 + adventurousness * boring
             end
             tentative = gscore[u] + c

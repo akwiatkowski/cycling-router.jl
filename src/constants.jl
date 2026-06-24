@@ -80,6 +80,28 @@ const PARK_BONUS = 0.15
 "Additive nature bonus for protected land (`national_park` / `nature_reserve` / `protected_area`)."
 const NATIONAL_PARK_BONUS = 0.18
 
+# ── Terrain (relief) field ─────────────────────────────────────────────────────────────────
+# A third scenic layer: how HILLY the ground is (varied terrain is interesting). It's relative
+# height change — local slope from SRTM — NOT absolute elevation. Hillier → higher, capped.
+
+"""
+Terrain field cell size, meters. Local slope is the central difference over 2 cells, i.e. over a
+~`2×cell` baseline. Kept LARGE (300 m → ~600 m baseline) on purpose: SRTM is a *surface* model
+(it includes buildings and tree canopy), so a short baseline reads city blocks and forest edges
+as spurious "ruggedness". A ~600 m baseline averages those out and leaves true landform relief.
+"""
+const TERRAIN_FIELD_CELL_M = 300.0
+
+"""
+Slope (rise/run) at which the terrain score saturates to 1.0. `0.10` = a 10% local slope ⇒ full
+score; flatter ⇒ proportionally lower; steeper is still 1.0 (capped). Lower = flatter ground
+already reads as 'hilly'; higher = only steep ground scores.
+"""
+const TERRAIN_SLOPE_CAP = 0.10
+
+"Routing weight of the terrain ingredient in the scenic blend (alongside diversity & quietness)."
+const TERRAIN_WEIGHT = 1.0
+
 # ── Quietness scoring ──────────────────────────────────────────────────────────────────────
 
 """
