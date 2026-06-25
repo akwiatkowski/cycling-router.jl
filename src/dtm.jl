@@ -74,7 +74,8 @@ end
 
 function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTION_M,
                           force::Bool = false, tile_deg::Real = DTM_TILE_DEG,
-                          report::Function = (_) -> nothing)
+                          concurrency::Integer = DTM_FETCH_CONCURRENCY, retries::Integer = DTM_TILE_RETRIES,
+                          strict::Bool = false, report::Function = (_) -> nothing)
     dir = dtm_cache_dir()
     mkpath(dir)
     key = @sprintf("dtm_%.4f_%.4f_%.4f_%.4f_%02dm",
@@ -100,14 +101,12 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     ntiles = length(tiles)
     done = Threads.Atomic{Int}(0)            # tiles completed (atomic: asyncmap runs them concurrently)
     report("fetch elevation — 0/$ntiles GUGiK 1m tiles (~$(round(Int, area_km2(bbox) * 4.2)) MB)")
-    lowres = asyncmap(tiles; ntasks = DTM_FETCH_CONCURRENCY) do (tlat, tlon, tlat2, tlon2)
+    lowres = asyncmap(tiles; ntasks = concurrency) do (tlat, tlon, tlat2, tlon2)
         raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", tlat, tlon))
         low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", tlat, tlon))
         # Retry the whole fetch+warp: under concurrency the server sometimes returns a TRUNCATED
-        # TIFF that only fails when gdalwarp reads it, so a re-fetch is the fix. After the last
-        # attempt, SKIP this tile (return nothing) — its area becomes a void the sampler fills from
-        # SRTM, far better than losing GUGiK for the whole region.
-        for attempt in 1:DTM_TILE_RETRIES
+        # TIFF that only fails when gdalwarp reads it, so a re-fetch (after a backoff) is the fix.
+        for attempt in 1:retries
             try
                 attempt > 1 && sleep(DTM_RETRY_BACKOFF_S * (attempt - 1))   # back off so the WCS recovers
                 _fetch_native_tile(tlon, tlat, tlon2, tlat2, raw)
@@ -121,14 +120,18 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
                 return low
             catch err
                 rm(raw; force = true); rm(low; force = true)
-                attempt == DTM_TILE_RETRIES &&
-                    (@warn "DTM tile failed after $DTM_TILE_RETRIES attempts; skipping (SRTM fills the gap)" tile = (tlat, tlon))
+                attempt == retries && @warn "DTM tile failed after $retries attempts" tile = (tlat, tlon)
             end
         end
         return nothing
     end
     lowres = String[t for t in lowres if t !== nothing]
-    isempty(lowres) && error("all $(length(tiles)) DTM tiles failed for bbox $(bbox)")
+    nfail = ntiles - length(lowres)
+    # STRICT (the prefetch): refuse to cache a partial DTM — fail so the chunk is retried later,
+    # never silently SRTM-filled. NON-strict (interactive): skip the gaps; the sampler fills them.
+    strict && nfail > 0 &&
+        error("$nfail/$ntiles GUGiK tiles failed for bbox $(bbox); not caching a partial DTM (strict)")
+    isempty(lowres) && error("all $ntiles DTM tiles failed for bbox $(bbox)")
 
     report("elevation — mosaic + compress ($(length(lowres))/$ntiles tiles)")
     vrt = joinpath(work, "mosaic.vrt")

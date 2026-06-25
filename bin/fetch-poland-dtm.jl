@@ -39,6 +39,10 @@ const AREA  = haskey(ENV, "DTM_BBOX") ? parse_bbox(ENV["DTM_BBOX"]) : POLAND
 const STEP  = parse(Float64, get(ENV, "DTM_CHUNK_DEG", "0.10"))
 const RES_M = parse(Float64, get(ENV, "DTM_RES_M", string(DTM_DEFAULT_RESOLUTION_M)))
 const SANITY = get(ENV, "DTM_SANITY", "1") != "0"   # cross-check each chunk against SRTM (1=on)
+# Bulk-prefetch fetch effort: gentler concurrency + more retries than interactive use, since a
+# multi-day run can afford patience and we want COMPLETE GUGiK coverage (strict — no SRTM gaps).
+const CONC    = parse(Int, get(ENV, "DTM_CONCURRENCY", "3"))
+const RETRIES = parse(Int, get(ENV, "DTM_RETRIES", "6"))
 
 # Enumerate chunk bboxes snapped to a global STEP grid, so chunk keys are stable across runs
 # (a resumed run hits the exact same cache files).
@@ -69,6 +73,8 @@ function main()
     println("  cache dir : $(dtm_cache_dir())")
     println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 1 m source at ~3 MB/s " *
             "(≈ $(M.format_duration(est_transfer / 3e6))). Resume-safe — Ctrl-C any time.")
+    println("  mode      : strict — a chunk with any failed tile is retried next run, never SRTM-filled " *
+            "($(CONC) conn, $(RETRIES) retries/tile)")
     SANITY && println("  sanity    : each chunk cross-checked vs SRTM (re-fetched once if it diverges)")
     println(repeat("─", 72))
 
@@ -79,9 +85,15 @@ function main()
     fetch_time = 0.0
     fetched = 0
 
+    # Transient within-chunk status (per-tile fetch progress), overwritten in place via \r.
+    prog(i) = msg -> print("\r  chunk $i/$n · ", rpad(msg, 60))
+
     for (i, c) in enumerate(chunks)
         tchunk = @elapsed try
-            p = fetch_region_dtm(c; resolution_m = RES_M)
+            # strict: a chunk with ANY failed tile errors out (not cached) → retried on the next
+            # run, never silently filled with coarser SRTM. The build/preview path stays lenient.
+            p = fetch_region_dtm(c; resolution_m = RES_M, report = prog(i),
+                                 concurrency = CONC, retries = RETRIES, strict = true)
             # SRTM cross-check (validates cached chunks too); re-fetch ONCE if it looks corrupt.
             if SANITY
                 chk = sanity_check_dtm(p)
@@ -89,7 +101,8 @@ function main()
                     suspicious += 1
                     md = isnan(chk.mean_abs_diff) ? "n/a" : string(round(chk.mean_abs_diff, digits = 1), "m")
                     @warn "chunk $i diverges from SRTM — re-fetching" bbox = c void = round(chk.void_frac, digits = 2) meandiff = md
-                    p = fetch_region_dtm(c; resolution_m = RES_M, force = true)
+                    p = fetch_region_dtm(c; resolution_m = RES_M, force = true, report = prog(i),
+                                         concurrency = CONC, retries = RETRIES, strict = true)
                     sanity_check_dtm(p).ok || @warn "chunk $i still off after re-fetch — left for review" bbox = c
                 end
             end
@@ -107,9 +120,9 @@ function main()
         pred = km2_built > 0 ? round(Int, bytes / km2_built * total_km2) : 0
         # ETA from the average cost of an actually-fetched chunk (cached ones are ~free).
         eta = fetched > 0 ? fetch_time / fetched * (n - i) : 0.0
-        @printf("[%4d/%d %5.1f%%] ok=%d cached=%d susp=%d fail=%d  cache=%s  pred-total≈%s  elapsed=%s  eta=%s\n",
+        @printf("\r[%4d/%d %5.1f%%] ok=%d cached=%d susp=%d fail=%d  cache=%s  pred-total≈%s  elapsed=%s  eta=%s%s\n",
                 i, n, 100i / n, done, cached, suspicious, failed, M.format_bytes(bytes),
-                M.format_bytes(pred), M.format_duration(time() - t0), M.format_duration(eta))
+                M.format_bytes(pred), M.format_duration(time() - t0), M.format_duration(eta), " "^12)
     end
 
     println(repeat("─", 72))
