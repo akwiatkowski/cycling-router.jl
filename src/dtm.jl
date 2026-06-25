@@ -99,11 +99,16 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         lat += tile_deg
     end
     ntiles = length(tiles)
-    done = Threads.Atomic{Int}(0)            # tiles completed (atomic: asyncmap runs them concurrently)
+    # Downsampled tiles PERSIST here between runs, so a re-run never re-downloads a good tile — it
+    # only fetches the ones still missing. Tiles are reclaimed once their chunk is fully cached.
+    tcache = joinpath(dir, "_tiles"); mkpath(tcache)
+    done = Threads.Atomic{Int}(0)            # tiles ready (atomic: asyncmap runs them concurrently)
     report("fetch elevation — 0/$ntiles GUGiK 1m tiles (~$(round(Int, area_km2(bbox) * 4.2)) MB)")
     lowres = asyncmap(tiles; ntasks = concurrency) do (tlat, tlon, tlat2, tlon2)
+        low = joinpath(tcache, @sprintf("t_%.4f_%.4f_%02dm.tif", tlat, tlon, round(Int, resolution_m)))
+        isfile(low) &&                       # already downsampled on a previous run → reuse, never re-fetch
+            (report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles (cached tile)"); return low)
         raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", tlat, tlon))
-        low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", tlat, tlon))
         # Retry the whole fetch+warp: under concurrency the server sometimes returns a TRUNCATED
         # TIFF that only fails when gdalwarp reads it, so a re-fetch (after a backoff) is the fix.
         for attempt in 1:retries
@@ -113,13 +118,15 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
                 # downsample 1 m → target res (average), reproject WGS84, snap to a common grid.
                 # Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
                 # gdalwarp stderr → devnull: a truncated tile spams TIFF errors we already handle.
-                run(pipeline(`gdalwarp -q $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average
+                # Write to a .part then rename, so an interrupted warp never leaves a half tile cached.
+                run(pipeline(`gdalwarp -q $raw $(low * ".part") -t_srs EPSG:4326 -tr $deg $deg -tap -r average
                               -ot Float32 -dstnodata -9999 -overwrite`, stderr = devnull))
+                mv(low * ".part", low; force = true)
                 rm(raw; force = true)        # discard the heavy 1 m tile immediately
                 report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles GUGiK 1m tiles")
                 return low
             catch err
-                rm(raw; force = true); rm(low; force = true)
+                rm(raw; force = true); rm(low * ".part"; force = true)
                 attempt == retries && @warn "DTM tile failed after $retries attempts" tile = (tlat, tlon)
             end
         end
@@ -128,9 +135,11 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     lowres = String[t for t in lowres if t !== nothing]
     nfail = ntiles - length(lowres)
     # STRICT (the prefetch): refuse to cache a partial DTM — fail so the chunk is retried later,
-    # never silently SRTM-filled. NON-strict (interactive): skip the gaps; the sampler fills them.
+    # never silently SRTM-filled. The good tiles STAY in _tiles/, so the re-run only fetches the
+    # missing ones. NON-strict (interactive): skip the gaps; the sampler fills them from SRTM.
     strict && nfail > 0 &&
-        error("$nfail/$ntiles GUGiK tiles failed for bbox $(bbox); not caching a partial DTM (strict)")
+        error("$nfail/$ntiles GUGiK tiles failed for bbox $(bbox); not caching a partial DTM (strict). " *
+              "$(length(lowres)) good tiles kept for resume — re-run to fetch only the missing $nfail.")
     isempty(lowres) && error("all $ntiles DTM tiles failed for bbox $(bbox)")
 
     report("elevation — mosaic + compress ($(length(lowres))/$ntiles tiles)")
@@ -173,6 +182,8 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     tmp = out * ".tmp"
     run(pipeline(`gzip -9 -c $(joinpath(work, "dm.i16"))`; stdout = tmp))   # → compact .i16.gz cache
     mv(tmp, out; force = true)        # commit the gz LAST (atomic rename) ⇒ isfile(out) means complete
+    # The chunk is now fully cached, so its per-tile copies are redundant — reclaim the disk.
+    for t in lowres; rm(t; force = true); end
     rm(work; recursive = true, force = true)
     return out
 end
