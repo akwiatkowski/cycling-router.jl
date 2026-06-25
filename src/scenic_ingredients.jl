@@ -137,16 +137,19 @@ function build_region_scenic(root::AbstractString, region::Region;
             end
         end
         feat = scenic_features(region; source_pbf = source_pbf, workdir = workdir)
-        report("build nature / quietness / terrain fields")
+        report("build nature & quietness fields")
         divf = build_nature_field(region.bbox, feat)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
         # Terrain from GUGiK bare-earth DTM (no blur needed); fall back to SRTM if unavailable.
+        # The DTM download is the slow part, so its per-tile progress is reported up the chain.
         tf = try
-            dtm = load_dtm_grid(fetch_region_dtm(region.bbox))
+            dtm = load_dtm_grid(fetch_region_dtm(region.bbox; report = report))
+            report("build terrain field from DTM")
             build_terrain_field(region.bbox; smooth = false,
                 elev = (lat, lon) -> (v = sample_dtm(dtm, lat, lon); isnan(v) ? elevation_at(lat, lon) : v))
         catch err
             @warn "GUGiK DTM unavailable; terrain from SRTM" exception = err
+            report("elevation — GUGiK unavailable, using SRTM")
             build_terrain_field(region.bbox)
         end
         report("sample per-edge scenic ingredients")

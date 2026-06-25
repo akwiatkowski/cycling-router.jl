@@ -31,6 +31,11 @@ const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
 "DTM cache directory: `\$LLM_INPUT/geo/dtm`."
 dtm_cache_dir() = joinpath(get(ENV, "LLM_INPUT", homedir()), "geo", "dtm")
 
+"Whether `bbox`'s DTM at `resolution_m` is already cached (so a fetch would be instant)."
+dtm_cached(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTION_M) =
+    isfile(joinpath(dtm_cache_dir(), @sprintf("dtm_%.4f_%.4f_%.4f_%.4f_%02dm.i16.gz",
+        bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon, round(Int, resolution_m))))
+
 # WGS84 (lon,lat) → EPSG:2180 (easting, northing) via gdaltransform.
 function _to_2180(lon::Real, lat::Real)
     out = read(pipeline(`gdaltransform -s_srs EPSG:4326 -t_srs EPSG:2180`, stdin = IOBuffer("$lon $lat\n")), String)
@@ -39,7 +44,7 @@ function _to_2180(lon::Real, lat::Real)
 end
 
 """
-    fetch_region_dtm(bbox; resolution_m=10, force=false, tile_deg=DTM_TILE_DEG) -> String
+    fetch_region_dtm(bbox; resolution_m=10, force=false, tile_deg=DTM_TILE_DEG, report=(_)->nothing) -> String
 
 Lazily download & cache the GUGiK NMT bare-earth DTM for `bbox` (WGS84). Returns the path to a
 cached gzipped raw Int16 grid (`.i16.gz`, decimeters) + `.json` geo sidecar at ~`resolution_m`.
@@ -63,13 +68,14 @@ function _fetch_native_tile(lon1, lat1, lon2, lat2, path)
 end
 
 function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTION_M,
-                          force::Bool = false, tile_deg::Real = DTM_TILE_DEG)
+                          force::Bool = false, tile_deg::Real = DTM_TILE_DEG,
+                          report::Function = (_) -> nothing)
     dir = dtm_cache_dir()
     mkpath(dir)
     key = @sprintf("dtm_%.4f_%.4f_%.4f_%.4f_%02dm",
                    bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon, round(Int, resolution_m))
     out = joinpath(dir, key * ".i16.gz")     # raw Int16 grid, gzipped (smaller than GeoTIFF + pure-Julia read)
-    (!force && isfile(out)) && return out
+    (!force && isfile(out)) && (report("elevation — using cached DTM"); return out)
 
     work = mktempdir()
     deg = resolution_m / 111_320       # target grid step in degrees
@@ -86,6 +92,9 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         end
         lat += tile_deg
     end
+    ntiles = length(tiles)
+    done = Threads.Atomic{Int}(0)            # tiles completed (atomic: asyncmap runs them concurrently)
+    report("fetch elevation — 0/$ntiles GUGiK 1m tiles (~$(round(Int, area_km2(bbox) * 4.2)) MB)")
     lowres = asyncmap(tiles; ntasks = DTM_FETCH_CONCURRENCY) do (tlat, tlon, tlat2, tlon2)
         raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", tlat, tlon))
         low = joinpath(work, @sprintf("l_%.4f_%.4f.tif", tlat, tlon))
@@ -101,6 +110,7 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
                 run(`gdalwarp -q $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Float32
                      -dstnodata -9999 -overwrite`)
                 rm(raw; force = true)        # discard the heavy 1 m tile immediately
+                report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles GUGiK 1m tiles")
                 return low
             catch err
                 rm(raw; force = true); rm(low; force = true)
@@ -113,6 +123,7 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     lowres = String[t for t in lowres if t !== nothing]
     isempty(lowres) && error("all $(length(tiles)) DTM tiles failed for bbox $(bbox)")
 
+    report("elevation — mosaic + compress ($(length(lowres))/$ntiles tiles)")
     vrt = joinpath(work, "mosaic.vrt")
     run(`gdalbuildvrt -q $vrt $lowres`)
     info = JSON3.read(read(`gdalinfo -json $vrt`, String))

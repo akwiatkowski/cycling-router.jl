@@ -202,7 +202,8 @@ const qs=o=>Object.entries(o).map(e=>e[0]+'='+encodeURIComponent(e[1])).join('&'
 
 async function refreshEstimate(){
   try{const r=await fetch('/estimate?'+qs(regionParams()));if(!r.ok)return;const e=await r.json();
-    $('estimate').innerHTML='This view ≈ <b>'+e.area_km2+' km²</b> · est <b>~'+e.seconds+'s</b> to process · '+Math.round(e.bytes/1e6)+' MB'+(e.calibrated?'':' <em>(seed est)</em>');
+    const dtm=e.dtm_seconds>0?' <em>(incl ~'+Math.round(e.dtm_seconds)+'s elevation download)</em>':' <em>(elevation cached)</em>';
+    $('estimate').innerHTML='This view ≈ <b>'+e.area_km2+' km²</b> · est <b>~'+e.seconds+'s</b> to process'+dtm+' · '+Math.round(e.bytes/1e6)+' MB'+(e.calibrated?'':' · seed est');
   }catch(_){}}
 
 function setStage(t,err){const s=$('stage');s.textContent=t;s.classList.toggle('err',!!err);}
@@ -386,6 +387,7 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
                                           "seconds" => round(e.total_seconds, digits = 1),
                                           "graph_seconds" => round(e.graph_seconds, digits = 1),
                                           "scenic_seconds" => round(e.scenic_seconds, digits = 1),
+                                          "dtm_seconds" => round(e.dtm_seconds, digits = 1),
                                           "bytes" => e.bytes, "calibrated" => e.calibrated)))
         elseif method == "GET" && path == "/state"
             st = region_state(mgr.root, _region_from_params(params); source_pbf = mgr.source_pbf)

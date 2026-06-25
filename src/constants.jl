@@ -171,6 +171,13 @@ const GRAPH_RATE_S_PER_KM2 = 0.004
 const SCENIC_FIXED_S = 17.0
 "Per-km² seconds added to a scenic build."
 const SCENIC_RATE_S_PER_KM2 = 0.015
+"""
+Per-km² seconds to DOWNLOAD the GUGiK 1 m DTM when it isn't cached: ~4.2 MB/km² of native source
+at the measured ~3 MB/s aggregate ⇒ ~1.4 s/km². This DOMINATES a first-time scenic build (the
+nature/quietness rates are ~0.015); once the bbox's DTM is cached it costs ~0. See findings/gugik.
+"""
+const DTM_FETCH_S_PER_KM2 = 1.4
+
 "Seed graph artifact size per km² (used until real builds calibrate it)."
 const SEED_BYTES_PER_KM2 = 15.2e6 / 486
 "Seed scenic artifact size per km²."
