@@ -88,6 +88,63 @@ function estimate_full(root::AbstractString, region::Region)
             bytes = round(Int, a * (gb + sb)), dtm_cached = dtm_cached(region.bbox), calibrated = gc && sc)
 end
 
+# Does bbox A contain bbox B (small tolerance for float noise)?
+_bbox_contains(A::BBox, B::BBox; tol = 1e-9) =
+    A.min_lat ≤ B.min_lat + tol && A.min_lon ≤ B.min_lon + tol &&
+    A.max_lat ≥ B.max_lat - tol && A.max_lon ≥ B.max_lon - tol
+
+"""
+    canonical_region(region; snap_deg=VIEW_SNAP_DEG, pad_deg=VIEW_PAD_DEG) -> Region
+
+Stabilise an arbitrary viewport into a reusable build region: snap each edge OUTWARD to a
+`snap_deg` grid, then pad by `pad_deg`. Identical views (across reloads / zoom / pan) collapse to
+one region — so one cached artifact — and the pad gives the router room to leave the visible box.
+"""
+function canonical_region(region::Region; snap_deg::Real = VIEW_SNAP_DEG, pad_deg::Real = VIEW_PAD_DEG)
+    b = region.bbox
+    return Region(region.name, BBox(floor(b.min_lat / snap_deg) * snap_deg - pad_deg,
+                                    floor(b.min_lon / snap_deg) * snap_deg - pad_deg,
+                                    ceil(b.max_lat / snap_deg) * snap_deg + pad_deg,
+                                    ceil(b.max_lon / snap_deg) * snap_deg + pad_deg))
+end
+
+"""
+    find_covering_region(root, bbox; source_pbf, kind=:graph) -> Union{Region,Nothing}
+
+Scan the store for a BUILT artifact of `kind` (same source PBF) whose bbox already CONTAINS `bbox`,
+so it can be reused instead of building anew. Returns the smallest such region (least over-coverage)
+or `nothing`. This is what lets a reload / panned view reuse existing cached files.
+"""
+function find_covering_region(root::AbstractString, bbox::BBox; source_pbf::AbstractString, kind::Symbol = :graph)
+    best = nothing
+    best_area = Inf
+    for a in scan(root)
+        try
+            a.meta.kind == String(kind) || continue
+            basename(String(a.meta.source_pbf)) == basename(source_pbf) || continue
+            rb = a.meta.region.bbox
+            cb = BBox(Float64(rb.min_lat), Float64(rb.min_lon), Float64(rb.max_lat), Float64(rb.max_lon))
+            _bbox_contains(cb, bbox) || continue
+            ar = area_km2(cb)
+            ar < best_area && (best_area = ar; best = Region(String(a.meta.region.name), cb))
+        catch
+            continue                # ignore any artifact whose meta we can't read in this shape
+        end
+    end
+    return best
+end
+
+"""
+    resolve_region(root, region; source_pbf) -> (; region, reused)
+
+Map a raw viewport `region` to the region to actually use: an existing covering artifact if one is
+present (`reused=true`), else the canonical snapped+padded region to build (`reused=false`).
+"""
+function resolve_region(root::AbstractString, region::Region; source_pbf::AbstractString)
+    cov = find_covering_region(root, region.bbox; source_pbf = source_pbf)
+    cov === nothing ? (region = canonical_region(region), reused = false) : (region = cov, reused = true)
+end
+
 """
     data_on_disk(root=default_store_root()) -> (; count, bytes, artifacts)
 

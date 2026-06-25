@@ -192,9 +192,21 @@ map.on('load',()=>{
   map.addSource('route',{type:'geojson',data:fc([])});
   map.addLayer({id:'route-case',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffffff','line-width':8}});
   map.addLayer({id:'route',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#1f74b3','line-width':4.5}});
-  refreshEstimate();
+  refreshView();
 });
-map.on('moveend',refreshEstimate);
+map.on('moveend',refreshView);
+function refreshView(){refreshEstimate();refreshState();}
+// On load / pan, reuse any already-processed area that covers this view — so a reload doesn't
+// force reprocessing. When covered, adopt the server's resolved region for field/route calls.
+async function refreshState(){
+  try{const r=await fetch('/state?'+qs(regionParams()));if(!r.ok)return;const s=await r.json();
+    if(s.valid){region=s.region;          // covering artifact → ready, no reprocess
+      $('process').textContent='Re-process this view';
+      setStage('✓ This area is ready'+(s.reused?' (cached)':'')+' — explore the field or plan a route.');
+    }else{region=null;
+      $('process').textContent='Process this view';
+    }
+  }catch(_){}}
 
 function regionParams(){const b=map.getBounds();return{name:$('name').value||'preview',
   minlat:b.getSouth(),minlon:b.getWest(),maxlat:b.getNorth(),maxlon:b.getEast()};}
@@ -218,7 +230,7 @@ $('process').onclick=async()=>{
     const el=j.elapsed||0;$('bar').firstElementChild.style.width=Math.min(100,el/est*100)+'%';
     if(j.log&&j.log.length){$('logwrap').style.display='block';$('log').textContent=j.log.map(l=>Math.round(l.t)+'s · '+l.stage).join('\n');}
     if(j.status==='running')setStage('▸ '+(j.stage||'working')+'   ·   '+el+'s / ~'+est+'s');
-    else if(j.status==='done'){clearInterval(poll);$('bar').firstElementChild.style.width='100%';setStage('✓ Ready in '+el+'s — explore the field or plan a route.');$('process').disabled=false;}
+    else if(j.status==='done'){clearInterval(poll);$('bar').firstElementChild.style.width='100%';$('process').disabled=false;refreshState();/* adopt the built (snapped) region for field/route */}
     else if(j.status==='failed'){clearInterval(poll);setStage('Failed: '+(j.error||''),true);$('process').disabled=false;}
   },1000);
 };
@@ -382,7 +394,7 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
             return (200, JSON3.write(Dict("count" => d.count, "bytes" => d.bytes,
                                           "human" => format_bytes(d.bytes))))
         elseif method == "GET" && path == "/estimate"
-            e = estimate_full(mgr.root, _region_from_params(params))
+            e = estimate_full(mgr.root, canonical_region(_region_from_params(params)))
             return (200, JSON3.write(Dict("area_km2" => round(e.area_km2, digits = 1),
                                           "seconds" => round(e.total_seconds, digits = 1),
                                           "graph_seconds" => round(e.graph_seconds, digits = 1),
@@ -390,11 +402,19 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
                                           "dtm_cached" => e.dtm_cached,
                                           "bytes" => e.bytes, "calibrated" => e.calibrated)))
         elseif method == "GET" && path == "/state"
-            st = region_state(mgr.root, _region_from_params(params); source_pbf = mgr.source_pbf)
-            return (200, JSON3.write(Dict("valid" => st.valid, "exists" => st.exists,
-                                          "bytes" => st.bytes, "hash" => st.hash)))
+            # Reuse any cached artifact that already covers the view; else report the canonical
+            # (snapped+padded) region the Process button would build. So a reload of a processed
+            # area resolves to its covering artifact and shows ready — no reprocessing.
+            res = resolve_region(mgr.root, _region_from_params(params); source_pbf = mgr.source_pbf)
+            st = region_state(mgr.root, res.region; source_pbf = mgr.source_pbf)
+            rb = res.region.bbox
+            return (200, JSON3.write(Dict("valid" => st.valid, "exists" => st.exists, "bytes" => st.bytes,
+                                          "hash" => st.hash, "reused" => res.reused,
+                                          "region" => Dict("name" => res.region.name,
+                                                           "minlat" => rb.min_lat, "minlon" => rb.min_lon,
+                                                           "maxlat" => rb.max_lat, "maxlon" => rb.max_lon))))
         elseif method == "POST" && path == "/jobs"
-            region = _region_from_params(params)
+            region = canonical_region(_region_from_params(params))   # build the stable, reusable area
             est = estimate_full(mgr.root, region)
             id = submit!(mgr, region; label = region.name, est_seconds = est.total_seconds)
             return (202, JSON3.write(Dict("id" => id, "status" => "queued",
@@ -408,7 +428,8 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
             j === nothing && return (404, JSON3.write(Dict("error" => "no such job")))
             return (200, JSON3.write(job_dict(j)))
         elseif method == "GET" && path == "/route"
-            region = _region_from_params(params)
+            res = resolve_region(mgr.root, _region_from_params(params); source_pbf = mgr.source_pbf)
+            region = res.region                       # route on the covering/canonical artifact
             gspec = graph_spec(region; source_pbf = mgr.source_pbf)
             status(mgr.root, gspec).valid ||
                 return (404, JSON3.write(Dict("error" => "graph not built for this area — process it first")))

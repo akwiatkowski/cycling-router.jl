@@ -108,7 +108,8 @@ export Route, route_geometry, materialize_route, find_route, to_gpx, write_gpx
 export RouteOption, suggest_routes
 export save_graph, load_graph, write_graph_files, load_graph_files, GRAPH_FORMAT_VERSION
 export area_km2, graph_spec, region_state, estimate_build, estimate_full, data_on_disk,
-       build_region_graph, format_bytes, format_duration, cli_main
+       build_region_graph, format_bytes, format_duration, cli_main,
+       canonical_region, find_covering_region, resolve_region
 export JobManager, Job, JobStatus, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_FAILED,
        submit!, start!, job_status, all_jobs, await_idle, job_dict
 export route, serve_api, stop_api, register_routes!, preview_manager, PREVIEW_HTML

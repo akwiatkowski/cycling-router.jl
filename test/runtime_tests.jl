@@ -69,6 +69,31 @@ end
         end
     end
 
+    @testset "snap + containment reuse" begin
+        # canonical_region: snap a viewport outward to the grid + pad; nearby views collapse to one
+        v = Region("preview", BBox(52.012, 16.034, 52.041, 16.078))
+        c = canonical_region(v)
+        @test c.bbox.min_lat ≤ 52.012 && c.bbox.max_lat ≥ 52.041
+        @test c.bbox.min_lon ≤ 16.034 && c.bbox.max_lon ≥ 16.078
+        @test canonical_region(Region("preview", BBox(52.018, 16.041, 52.039, 16.071))).bbox == c.bbox
+
+        with_fake_pbf_rt() do pbf
+            mktempdir() do root
+                # empty store → resolve falls back to the canonical region (not reused)
+                r0 = resolve_region(root, v; source_pbf = pbf)
+                @test r0.reused == false && r0.region.bbox == c.bbox
+
+                # plant a built graph artifact covering a wide area → an inside view reuses it
+                write_meta(root, graph_spec(Region("big", BBox(52.0, 16.0, 52.5, 16.6)); source_pbf = pbf))
+                inside = resolve_region(root, Region("preview", BBox(52.1, 16.1, 52.2, 16.2)); source_pbf = pbf)
+                @test inside.reused == true && inside.region.name == "big"
+                @test find_covering_region(root, BBox(60.0, 16.1, 60.1, 16.2); source_pbf = pbf) === nothing  # outside
+                @test resolve_region(root, Region("preview", BBox(52.1, 16.1, 52.2, 16.2));
+                                     source_pbf = "/x/other.pbf").reused == false                            # other PBF
+            end
+        end
+    end
+
     @testset "region_state reflects presence" begin
         with_fake_pbf_rt() do pbf
             mktempdir() do root

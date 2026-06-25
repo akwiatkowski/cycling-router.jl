@@ -159,6 +159,23 @@ quietness less than hugging a `droga krajowa`/national road.
 """
 const QUIET_CITY_WEIGHT = 0.3
 
+# ── Viewport → reusable build region (snap + containment) ────────────────────────────────────
+# The map viewport is never byte-identical across reloads/pan/zoom, so keying artifacts to the raw
+# bounds means they're never reused. We instead snap the viewport to a stable grid (+pad) so the
+# same area maps to one cached region, and reuse ANY existing artifact that already CONTAINS it.
+
+"""
+Grid (degrees) the viewport is snapped to before building, so reloads/pans of the same area resolve
+to one stable region (and thus one cached artifact). 0.05° ≈ 5.5 km. Larger = coarser reuse units.
+"""
+const VIEW_SNAP_DEG = 0.05
+
+"""
+Extra margin (degrees) added around the snapped viewport when building. Gives the router room to
+leave the visible box (a scenic route may briefly detour off-screen) and widens cache reuse. ~5 km.
+"""
+const VIEW_PAD_DEG = 0.05
+
 # ── Build cost model (time/disk estimates) ─────────────────────────────────────────────────
 
 # Build TIME is FIXED-cost dominated: osmium scans the whole Poland PBF on every clip regardless
