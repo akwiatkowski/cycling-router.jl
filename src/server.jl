@@ -79,6 +79,14 @@ input[type=text]:focus,select:focus{outline:none;border-color:var(--sky);box-sha
 .slider{display:flex;align-items:center;gap:11px}
 input[type=range]{flex:1;accent-color:var(--wheat-deep)}
 .advv{font-family:'Fraunces',serif;font-weight:600;font-size:16px;min-width:28px;text-align:right}
+.opts{display:flex;flex-direction:column;gap:8px;margin-bottom:13px}
+.opt{border:1.5px solid var(--grass-pale);border-radius:11px;padding:9px 12px;cursor:pointer;transition:border-color .15s,background .15s}
+.opt:hover{border-color:var(--sky)}
+.opt.sel{border-color:var(--grass-deep);background:var(--grass-pale)}
+.opt .ohead{display:flex;justify-content:space-between;align-items:baseline}
+.opt .ohead b{font-family:'Fraunces',serif;font-size:15px}
+.opt .ohead span{font-size:12px;color:var(--ink-soft);font-weight:600}
+.opt .omini{font-size:11.5px;color:var(--ink-soft);margin-top:3px}
 .est{font-size:12px;color:var(--ink-soft);margin:0 0 12px;line-height:1.5}
 .est b{color:var(--ink);font-weight:600}.est em{font-style:normal;opacity:.7}
 .bar{height:7px;border-radius:6px;background:var(--grass-pale);overflow:hidden;margin:11px 0 7px;display:none}
@@ -148,11 +156,10 @@ details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(-
       <option value="gravel">Gravel</option><option value="road">Road</option>
       <option value="mtb">MTB</option><option value="hike">Hike</option><option value="trekking">Trekking</option>
     </select>
-    <label class="fld">Adventurousness — chase scenic over direct</label>
-    <div class="slider"><input id="adv" type="range" min="0" max="1" step="0.1" value="0.4"><span class="advv" id="advv">0.4</span></div>
-    <label class="fld">Hilliness — flat ↔ hilly terrain</label>
-    <div class="slider"><input id="hill" type="range" min="-1" max="1" step="0.1" value="0"><span class="advv" id="hillv">0</span></div>
-    <button class="btn sky" id="route" style="margin-top:13px">Find route</button>
+    <label class="fld">Hilliness — flat ↔ hilly (50 = neutral)</label>
+    <div class="slider"><input id="hill" type="range" min="0" max="100" step="5" value="65"><span class="advv" id="hillv">65</span></div>
+    <p class="hint">Routes always favour scenic, quiet roads. You'll get a few options — a fast one, plus longer detours that trade kilometres for prettier riding.</p>
+    <button class="btn sky" id="route" style="margin-top:13px">Find routes</button>
   </section>
 
   <section class="card">
@@ -175,7 +182,7 @@ const RAMPS={
   terrain:{stops:[[0,'#eee7d2'],[0.5,'#cdab73'],[1,'#7d4f25']],lo:'flat',hi:'hilly'}};
 const rampExpr=s=>['interpolate',['linear'],['get','score'],...s.flat()];
 const rampCss=s=>'linear-gradient(90deg,'+s.map(p=>p[1]+' '+(p[0]*100)+'%').join(',')+')';
-let region=null,A=null,B=null,mA=null,mB=null,pick=null,lastRoute=null;
+let region=null,A=null,B=null,mA=null,mB=null,pick=null,lastRoute=null,routeSet=[],selIdx=0;
 
 map.on('load',()=>{
   map.addSource('field',{type:'geojson',data:fc([])});
@@ -233,8 +240,7 @@ function pickMode(w){pick=w;map.getCanvas().style.cursor=w?'crosshair':'';
   $('pickA').classList.toggle('on',w==='A');$('pickB').classList.toggle('on',w==='B');}
 $('pickA').onclick=()=>pickMode(pick==='A'?null:'A');
 $('pickB').onclick=()=>pickMode(pick==='B'?null:'B');
-$('adv').oninput=e=>$('advv').textContent=(+e.target.value).toFixed(1);
-$('hill').oninput=e=>$('hillv').textContent=(+e.target.value).toFixed(1);
+$('hill').oninput=e=>$('hillv').textContent=e.target.value;
 map.on('click',e=>{
   if(!pick)return;const ll=[e.lngLat.lng,e.lngLat.lat];
   if(pick==='A'){A=ll;mA&&mA.remove();mA=new maplibregl.Marker({color:'#4e7a2a'}).setLngLat(ll).addTo(map);$('aset').textContent='✓ set';}
@@ -246,16 +252,37 @@ $('route').onclick=async()=>{
   if(!region){setStage('Process an area first.',true);return;}
   if(!A||!B){$('result').innerHTML='<p class="empty">Drop a start and an end on the map first.</p>';return;}
   const btn=$('route');btn.disabled=true;btn.textContent='Routing…';
-  const p=Object.assign({},region,{profile:$('profile').value,adv:$('adv').value,hilliness:$('hill').value,fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]});
-  const res=await fetch('/route?'+qs(p));btn.disabled=false;btn.textContent='Find route';
+  const p=Object.assign({},region,{profile:$('profile').value,hilliness:$('hill').value,fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]});
+  const res=await fetch('/route?'+qs(p));btn.disabled=false;btn.textContent='Find routes';
   if(!res.ok){$('result').innerHTML='<p class="empty">'+((await res.json()).error||'No route found')+'</p>';return;}
-  const f=await res.json();lastRoute=f;map.getSource('route').setData(f);
+  const fc=await res.json();routeSet=(fc.features||[]);
+  if(!routeSet.length){$('result').innerHTML='<p class="empty">No route found</p>';return;}
+  renderOptions();
+  selectOption(routeSet.length>1?1:0);   // default to the first scenic option if there is one
+};
+// One selectable card per option (Fast / Balanced / Scenic / Grand Tour), then a detail pane.
+function renderOptions(){
+  let h='<div class="opts">';
+  routeSet.forEach((f,i)=>{const pr=f.properties;
+    h+='<div class="opt" data-i="'+i+'"><div class="ohead"><b>'+(pr.label||'Route')+'</b>'+
+       '<span>'+pr.length_km+' km'+(pr.detour_pct>0?' · +'+Math.round(pr.detour_pct)+'%':'')+'</span></div>'+
+       (pr.diversity!==undefined?'<div class="omini">scenic '+Math.round(pr.diversity*100)+'%'+
+         ' · quiet '+Math.round(pr.quiet*100)+'%'+(pr.terrain!==undefined?' · hilly '+Math.round(pr.terrain*100)+'%':'')+'</div>':'')+
+       '</div>';});
+  h+='</div><div id="detail"></div>';
+  $('result').innerHTML=h;
+  document.querySelectorAll('.opt').forEach(el=>el.onclick=()=>selectOption(+el.dataset.i));
+}
+function selectOption(i){
+  selIdx=i;const f=routeSet[i];lastRoute=f;
+  document.querySelectorAll('.opt').forEach(el=>el.classList.toggle('sel',+el.dataset.i===i));
+  map.getSource('route').setData(f);
   const g=f.geometry.coordinates;
   map.fitBounds(g.reduce((bb,c)=>bb.extend(c),new maplibregl.LngLatBounds(g[0],g[0])),{padding:70,maxZoom:14});
-  renderResult(f.properties);
-};
-function renderResult(pr){
-  let h='<div class="dist">'+pr.length_km+'<span>km · '+pr.profile+'</span></div>';
+  renderDetail(f.properties);
+}
+function renderDetail(pr){
+  let h='<div class="dist">'+pr.length_km+'<span>km · '+pr.profile+' · '+(pr.label||'')+'</span></div>';
   if(pr.diversity!==undefined)h+='<div class="chips">'+
     '<div class="chip div"><div class="k">diversity</div><div class="v">'+pr.diversity.toFixed(2)+'</div></div>'+
     '<div class="chip qui"><div class="k">quietness</div><div class="v">'+pr.quiet.toFixed(2)+'</div></div>'+
@@ -264,14 +291,15 @@ function renderResult(pr){
   h+='<div class="surf">'+Object.entries(pr.surface_km).sort((a,b)=>b[1]-a[1]).map(e=>
     '<div class="s"><b>'+e[0].toLowerCase()+'</b><i style="width:'+Math.max(5,e[1]/tot*150)+'px"></i><u>'+e[1]+' km</u></div>').join('')+'</div>';
   h+='<button class="btn" id="gpx" style="margin-top:14px">Download GPX</button>';
-  $('result').innerHTML=h;
+  $('detail').innerHTML=h;
   $('gpx').onclick=()=>downloadGpx(lastRoute);
 }
 function downloadGpx(f){
   const pts=f.geometry.coordinates.map(c=>'<trkpt lat="'+c[1].toFixed(7)+'" lon="'+c[0].toFixed(7)+'"></trkpt>').join('');
   const gpx='<?xml version="1.0"?>\n<gpx version="1.1" creator="CyclingRouter"><trk><name>'+f.properties.profile+'</name><trkseg>'+pts+'</trkseg></trk></gpx>';
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([gpx],{type:'application/gpx+xml'}));
-  a.download='route-'+f.properties.profile+'-'+f.properties.length_km+'km.gpx';a.click();
+  const lbl=(f.properties.label||'').toLowerCase().replace(/ /g,'-');
+  a.download='route-'+f.properties.profile+(lbl?'-'+lbl:'')+'-'+f.properties.length_km+'km.gpx';a.click();
 }
 </script></body></html>"""
 
@@ -297,6 +325,18 @@ function _route_geojson(r::Route)
     return Dict("type" => "Feature",
                 "geometry" => Dict("type" => "LineString", "coordinates" => coords),
                 "properties" => props)
+end
+
+# A suggested route SET as a GeoJSON FeatureCollection — one LineString per option (Fast/Balanced/
+# Scenic/Grand Tour), each carrying its label + detour% on top of the usual route properties.
+function _route_set_geojson(opts::Vector{RouteOption})
+    feats = map(opts) do o
+        f = _route_geojson(o.route)
+        f["properties"]["label"] = o.label
+        f["properties"]["detour_pct"] = round(o.detour_pct, digits = 1)
+        f
+    end
+    return Dict("type" => "FeatureCollection", "features" => feats)
 end
 
 # A scenic field as a GeoJSON FeatureCollection of (downsampled) colored cell squares.
@@ -371,20 +411,20 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
             status(mgr.root, gspec).valid ||
                 return (404, JSON3.write(Dict("error" => "graph not built for this area — process it first")))
             p = profile(get(params, "profile", "gravel"))
-            adv = haskey(params, "adv") ? parse(Float64, params["adv"]) : 0.0
-            hilliness = haskey(params, "hilliness") ? clamp(parse(Float64, params["hilliness"]), -1.0, 1.0) : 0.0
+            # hilliness comes from the UI as 0–100 (50 = flat-neutral) → internal [−1,+1] knob
+            h0 = haskey(params, "hilliness") ? parse(Float64, params["hilliness"]) : HILLINESS_DEFAULT_0_100
+            hilliness = clamp((h0 - 50.0) / 50.0, -1.0, 1.0)
             from = Coord(parse(Float64, params["fromlat"]), parse(Float64, params["fromlon"]))
             to = Coord(parse(Float64, params["tolat"]), parse(Float64, params["tolon"]))
             g = load_graph(mgr.root, gspec)
             idx = build_grid_index(g)
+            # scenic is always maximised; load ingredients when built (else only the Fast option)
             scenic = nothing
-            if adv > 0 || hilliness != 0       # scenic blend and hilliness knob both need ingredients
-                sspec = scenic_spec(region; source_pbf = mgr.source_pbf, graph_hash = version_hash(gspec))
-                status(mgr.root, sspec).valid && (scenic = load_region_scenic(mgr.root, region; source_pbf = mgr.source_pbf))
-            end
-            r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv, hilliness = hilliness)
-            r === nothing && return (404, JSON3.write(Dict("error" => "no route found under profile $(p.name)")))
-            return (200, JSON3.write(_route_geojson(r)))
+            sspec = scenic_spec(region; source_pbf = mgr.source_pbf, graph_hash = version_hash(gspec))
+            status(mgr.root, sspec).valid && (scenic = load_region_scenic(mgr.root, region; source_pbf = mgr.source_pbf))
+            opts = suggest_routes(g, idx, p, from, to; scenic = scenic, hilliness = hilliness)
+            isempty(opts) && return (404, JSON3.write(Dict("error" => "no route found under profile $(p.name)")))
+            return (200, JSON3.write(_route_set_geojson(opts)))
         elseif method == "GET" && path == "/scenic/field"
             region = _region_from_params(params)
             gspec = graph_spec(region; source_pbf = mgr.source_pbf)
