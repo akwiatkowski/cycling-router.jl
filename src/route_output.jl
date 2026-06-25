@@ -80,9 +80,9 @@ diversity/quietness.
 """
 function find_route(g::RoadGraph, idx::GridIndex, p::Profile, from::Coord, to::Coord;
                     scenic = nothing, adventurousness::Real = 0.0,
-                    diversity_w::Real = 1.0, quiet_w::Real = 1.0)
+                    diversity_w::Real = 1.0, quiet_w::Real = 1.0, hilliness::Real = 0.0)
     path = find_path(g, idx, p, from, to; scenic = scenic, adventurousness = adventurousness,
-                     diversity_w = diversity_w, quiet_w = quiet_w)
+                     diversity_w = diversity_w, quiet_w = quiet_w, hilliness = hilliness)
     path === nothing && return nothing
     return materialize_route(g, path, p.name; scenic = scenic)
 end

@@ -22,6 +22,7 @@ COMMANDS:
   route    <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]
                                                                route A→B on a built graph → GPX
                                                                -a/--adventurousness 0..1 (needs scenic)
+                                                               -H/--hilliness -1..1 (flat..hilly, needs scenic)
   preview  [port]                                              launch the interactive map (default :9137)
   data                                                          inventory the store
   help                                                          this message
@@ -97,6 +98,7 @@ end
 function _cmd_route(rest)
     out = nothing
     adv = 0.0
+    hilliness = 0.0
     args = String[]
     i = 1
     while i <= length(rest)
@@ -104,11 +106,13 @@ function _cmd_route(rest)
             out = rest[i+1]; i += 2
         elseif (rest[i] == "--adventurousness" || rest[i] == "-a") && i < length(rest)
             adv = parse(Float64, rest[i+1]); i += 2
+        elseif (rest[i] == "--hilliness" || rest[i] == "-H") && i < length(rest)
+            hilliness = clamp(parse(Float64, rest[i+1]), -1.0, 1.0); i += 2
         else
             push!(args, rest[i]); i += 1
         end
     end
-    length(args) >= 10 || error("expected: route <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV]")
+    length(args) >= 10 || error("expected: route <name> <minlat> <minlon> <maxlat> <maxlon> <profile> <fromlat> <fromlon> <tolat> <tolon> [--out f] [-a ADV] [-H HILLINESS]")
     region = _parse_region(args[1:5])
     p = profile(args[6])
     f = parse.(Float64, args[7:10])
@@ -122,19 +126,19 @@ function _cmd_route(rest)
     idx = build_grid_index(g)
 
     scenic = nothing
-    if adv > 0
+    if adv > 0 || hilliness != 0          # both the scenic blend and the hilliness knob need ingredients
         ghash = version_hash(graph_spec(region; source_pbf = pbf))
         status(root, scenic_spec(region; source_pbf = pbf, graph_hash = ghash)).valid ||
             (println(stderr, "no scenic artifact for $(region.name) — run `scenic` first"); return 1)
         scenic = load_region_scenic(root, region; source_pbf = pbf)
     end
 
-    r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv)
+    r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv, hilliness = hilliness)
     r === nothing && (println(stderr, "no route found under profile '$(p.name)'"); return 1)
 
-    suffix = adv > 0 ? "-adv$(adv)" : ""
+    suffix = string(adv > 0 ? "-adv$(adv)" : "", hilliness != 0 ? "-hill$(hilliness)" : "")
     outfile = out === nothing ? "$(slug(region))-$(p.name)$suffix.gpx" : out
-    write_gpx(outfile, r; name = "$(region.name) ($(p.name), adv=$adv)")
+    write_gpx(outfile, r; name = "$(region.name) ($(p.name), adv=$adv, hilliness=$hilliness)")
     km = round(r.length_m / 1000, digits = 2)
     println("route [$(p.name), adv=$adv]: $km km, $(length(r.coords)) points → $outfile")
     isnan(r.diversity) || println("  diversity=$(round(r.diversity, digits=2))  quietness=$(round(r.quiet, digits=2))")

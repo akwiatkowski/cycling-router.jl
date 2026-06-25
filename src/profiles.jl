@@ -39,24 +39,41 @@ end
 
 const _FORBID = Inf
 
-"Road bike: paved only. Dirt/singletrack/steps forbidden; main roads penalized."
+# Road-class preference follows the Polish road hierarchy mapped to OSM highway tags:
+#   1st krajowa→primary, 2nd wojewódzka→secondary, 3rd powiatowa→tertiary, 4th gminna→unclassified.
+# Road bike prefers the quiet-but-paved middle (3rd, then 4th), tolerates 2nd, avoids 1st.
+
+"""
+Road bike: PAVED ONLY (dirt/gravel/singletrack forbidden). Road-class preference 3rd > 4th >
+residential > 2nd, with 1st (national roads) heavily penalized. Tracks/paths/steps forbidden.
+"""
 const PROFILE_ROAD = Profile("road",
-    Dict(HW_PRIMARY => 2.5, HW_SECONDARY => 1.5, HW_FOOTWAY => 2.0, HW_STEPS => _FORBID,
-         HW_TRACK => 2.5, HW_PATH => _FORBID, HW_BRIDLEWAY => _FORBID),
-    Dict(PAVED => 1.0, GRAVEL => 3.0, SINGLETRACK => _FORBID, HIKE => _FORBID, UNKNOWN => 1.5),
-    1.0, 1.5)
+    Dict(HW_TERTIARY => 1.0, HW_UNCLASSIFIED => 1.1, HW_RESIDENTIAL => 1.2, HW_LIVING_STREET => 1.3,
+         HW_CYCLEWAY => 1.0, HW_SECONDARY => 1.6, HW_SERVICE => 1.5, HW_PRIMARY => 3.0,
+         HW_FOOTWAY => 2.5, HW_PEDESTRIAN => 2.5,
+         HW_TRACK => _FORBID, HW_PATH => _FORBID, HW_BRIDLEWAY => _FORBID, HW_STEPS => _FORBID),
+    Dict(PAVED => 1.0, GRAVEL => _FORBID, SINGLETRACK => _FORBID, HIKE => _FORBID, UNKNOWN => 1.5),
+    1.5, 1.5)
 
-"Gravel bike: paved + gravel ideal; singletrack ok-ish; rough terrain penalized."
+"""
+Gravel bike: PREFERS unpaved ground (tracks/gravel) over tarmac. Gravel surface is ideal, paved is
+mildly penalized so routes favour the rough-but-quiet; singletrack ok, hiking trails discouraged.
+"""
 const PROFILE_GRAVEL = Profile("gravel",
-    Dict(HW_PRIMARY => 2.0, HW_SECONDARY => 1.3, HW_STEPS => _FORBID),
-    Dict(PAVED => 1.0, GRAVEL => 1.0, SINGLETRACK => 2.0, HIKE => 4.0, UNKNOWN => 1.2),
-    1.0, 1.2)
-
-"MTB: singletrack/gravel ideal; avoids busy roads; tolerates rough."
-const PROFILE_MTB = Profile("mtb",
-    Dict(HW_PRIMARY => 2.5, HW_SECONDARY => 1.5),
-    Dict(PAVED => 1.1, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.5, UNKNOWN => 1.1),
+    Dict(HW_TRACK => 1.0, HW_PATH => 1.2, HW_BRIDLEWAY => 1.3, HW_SECONDARY => 1.3,
+         HW_PRIMARY => 2.0, HW_STEPS => _FORBID),
+    Dict(PAVED => 1.15, GRAVEL => 1.0, SINGLETRACK => 1.4, HIKE => 3.0, UNKNOWN => 1.0),
     1.0, 1.1)
+
+"""
+MTB: PREFERS ground tracks & singletrack; tarmac is the least-preferred surface. Avoids busy roads,
+tolerates rough/hiking terrain. Nothing off-road is forbidden.
+"""
+const PROFILE_MTB = Profile("mtb",
+    Dict(HW_TRACK => 1.0, HW_PATH => 1.0, HW_BRIDLEWAY => 1.0, HW_SECONDARY => 1.5,
+         HW_PRIMARY => 2.5),
+    Dict(PAVED => 1.25, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.4, UNKNOWN => 1.0),
+    1.0, 1.0)
 
 "Hike: anything goes; steps and dirt are fine; mild preference for trails over fast roads."
 const PROFILE_HIKE = Profile("hike",

@@ -99,8 +99,16 @@ already reads as 'hilly'; higher = only steep ground scores.
 """
 const TERRAIN_SLOPE_CAP = 0.10
 
-"Routing weight of the terrain ingredient in the scenic blend (alongside diversity & quietness)."
-const TERRAIN_WEIGHT = 1.0
+"""
+Strength of the `hilliness` routing knob. Terrain is NOT in the scenic "adventurousness" blend
+(that's diversity + quietness only); instead hilliness is its own riding preference, a query param
+in `[−1, +1]`: `+1` seeks hilly ground (penalizes flat edges), `−1` seeks flat (penalizes hilly),
+`0` is neutral. Per-edge multiplier is `1 + HILLINESS_STRENGTH·|hilliness|·undesirability`, where
+undesirability is `1 − terrain` when seeking hills and `terrain` when avoiding them (terrain ∈
+[0,1] is the per-edge relief ingredient). Higher → the knob bends routes more sharply toward the
+preferred relief. Stays ≥ 1 so the A* haversine heuristic remains admissible.
+"""
+const HILLINESS_STRENGTH = 1.5
 
 # ── Quietness scoring ──────────────────────────────────────────────────────────────────────
 

@@ -5,16 +5,31 @@ hw(c) = UInt8(Int(c))
 sf(c) = UInt8(Int(c))
 
 @testset "profiles" begin
-    @testset "edge_cost: neutral / penalize / forbid" begin
-        # paved residential is neutral for road bike → cost == length
-        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_RESIDENTIAL), sf(PAVED)) == 100.0
-        # main road penalized (×2.5)
-        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_PRIMARY), sf(PAVED)) == 250.0
-        # gravel surface penalized for road (×3.0)
-        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_RESIDENTIAL), sf(GRAVEL)) == 300.0
-        # singletrack forbidden for road → Inf
+    @testset "edge_cost: road-class ranking / forbid" begin
+        # 3rd-class (tertiary) paved is the road bike's ideal → cost == length
+        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_TERTIARY), sf(PAVED)) == 100.0
+        # road-class preference: 3rd < 4th < residential < 2nd < 1st
+        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_TERTIARY), sf(PAVED)) <
+              edge_cost(PROFILE_ROAD, 100.0, hw(HW_UNCLASSIFIED), sf(PAVED)) <
+              edge_cost(PROFILE_ROAD, 100.0, hw(HW_RESIDENTIAL), sf(PAVED)) <
+              edge_cost(PROFILE_ROAD, 100.0, hw(HW_SECONDARY), sf(PAVED)) <
+              edge_cost(PROFILE_ROAD, 100.0, hw(HW_PRIMARY), sf(PAVED))
+        # national road (1st) heavily penalized (×3.0)
+        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_PRIMARY), sf(PAVED)) == 300.0
+        # road bike forbids dirt: gravel/singletrack surfaces and tracks/paths/steps
+        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_TERTIARY), sf(GRAVEL)) == Inf
         @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_PATH), sf(SINGLETRACK)) == Inf
+        @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_TRACK), sf(PAVED)) == Inf
         @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_STEPS), sf(PAVED)) == Inf
+    end
+
+    @testset "gravel/mtb prefer ground over tarmac" begin
+        # a gravel track beats an equal-length paved road for both off-road profiles
+        @test edge_cost(PROFILE_GRAVEL, 100.0, hw(HW_TRACK), sf(GRAVEL)) <
+              edge_cost(PROFILE_GRAVEL, 100.0, hw(HW_TERTIARY), sf(PAVED))
+        @test edge_cost(PROFILE_MTB, 100.0, hw(HW_TRACK), sf(GRAVEL)) <
+              edge_cost(PROFILE_MTB, 100.0, hw(HW_TERTIARY), sf(PAVED))
+        @test edge_cost(PROFILE_MTB, 100.0, hw(HW_PATH), sf(SINGLETRACK)) == 100.0   # mtb: singletrack ideal
     end
 
     @testset "profiles differ by riding style" begin

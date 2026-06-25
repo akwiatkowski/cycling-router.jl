@@ -73,4 +73,24 @@ const NEUTRAL = Profile("neutral", Dict{CyclingRouter.HighwayClass,Float64}(),
         @test route.diversity == 1.0 && route.quiet == 1.0 && route.terrain == 1.0
         @test isnan(materialize_route(g, r0, "neutral").diversity)
     end
+
+    @testset "hilliness knob (≥1 penalty, independent of adventurousness)" begin
+        m = n_edges(g)
+        flat  = ScenicIngredients(ones(Float32, m), ones(Float32, m), zeros(Float32, m))  # terrain 0 = flat
+        hilly = ScenicIngredients(ones(Float32, m), ones(Float32, m), ones(Float32, m))    # terrain 1 = hilly
+        r0 = astar(g, NEUTRAL, 1, g.n_nodes)
+
+        # seek hills (+1) over flat terrain → every edge penalized by HILLINESS_STRENGTH
+        rh = astar(g, NEUTRAL, 1, g.n_nodes; scenic=flat, hilliness=1.0)
+        @test rh.cost ≈ r0.cost * (1 + CyclingRouter.HILLINESS_STRENGTH) rtol=1e-5
+        # seek hills over already-hilly terrain → no penalty
+        @test astar(g, NEUTRAL, 1, g.n_nodes; scenic=hilly, hilliness=1.0).cost ≈ r0.cost
+        # seek flat (−1) over flat terrain → no penalty
+        @test astar(g, NEUTRAL, 1, g.n_nodes; scenic=flat, hilliness=-1.0).cost ≈ r0.cost
+        # seek flat over hilly terrain → penalized
+        @test astar(g, NEUTRAL, 1, g.n_nodes; scenic=hilly, hilliness=-1.0).cost ≈
+              r0.cost * (1 + CyclingRouter.HILLINESS_STRENGTH) rtol=1e-5
+        # hilliness=0 ignores terrain entirely; works without adventurousness
+        @test astar(g, NEUTRAL, 1, g.n_nodes; scenic=flat, hilliness=0.0).cost ≈ r0.cost
+    end
 end

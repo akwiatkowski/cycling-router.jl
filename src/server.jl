@@ -150,6 +150,8 @@ details.log pre{font:11px/1.55 ui-monospace,SFMono-Regular,monospace;color:var(-
     </select>
     <label class="fld">Adventurousness — chase scenic over direct</label>
     <div class="slider"><input id="adv" type="range" min="0" max="1" step="0.1" value="0.4"><span class="advv" id="advv">0.4</span></div>
+    <label class="fld">Hilliness — flat ↔ hilly terrain</label>
+    <div class="slider"><input id="hill" type="range" min="-1" max="1" step="0.1" value="0"><span class="advv" id="hillv">0</span></div>
     <button class="btn sky" id="route" style="margin-top:13px">Find route</button>
   </section>
 
@@ -232,6 +234,7 @@ function pickMode(w){pick=w;map.getCanvas().style.cursor=w?'crosshair':'';
 $('pickA').onclick=()=>pickMode(pick==='A'?null:'A');
 $('pickB').onclick=()=>pickMode(pick==='B'?null:'B');
 $('adv').oninput=e=>$('advv').textContent=(+e.target.value).toFixed(1);
+$('hill').oninput=e=>$('hillv').textContent=(+e.target.value).toFixed(1);
 map.on('click',e=>{
   if(!pick)return;const ll=[e.lngLat.lng,e.lngLat.lat];
   if(pick==='A'){A=ll;mA&&mA.remove();mA=new maplibregl.Marker({color:'#4e7a2a'}).setLngLat(ll).addTo(map);$('aset').textContent='✓ set';}
@@ -243,7 +246,7 @@ $('route').onclick=async()=>{
   if(!region){setStage('Process an area first.',true);return;}
   if(!A||!B){$('result').innerHTML='<p class="empty">Drop a start and an end on the map first.</p>';return;}
   const btn=$('route');btn.disabled=true;btn.textContent='Routing…';
-  const p=Object.assign({},region,{profile:$('profile').value,adv:$('adv').value,fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]});
+  const p=Object.assign({},region,{profile:$('profile').value,adv:$('adv').value,hilliness:$('hill').value,fromlat:A[1],fromlon:A[0],tolat:B[1],tolon:B[0]});
   const res=await fetch('/route?'+qs(p));btn.disabled=false;btn.textContent='Find route';
   if(!res.ok){$('result').innerHTML='<p class="empty">'+((await res.json()).error||'No route found')+'</p>';return;}
   const f=await res.json();lastRoute=f;map.getSource('route').setData(f);
@@ -369,16 +372,17 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
                 return (404, JSON3.write(Dict("error" => "graph not built for this area — process it first")))
             p = profile(get(params, "profile", "gravel"))
             adv = haskey(params, "adv") ? parse(Float64, params["adv"]) : 0.0
+            hilliness = haskey(params, "hilliness") ? clamp(parse(Float64, params["hilliness"]), -1.0, 1.0) : 0.0
             from = Coord(parse(Float64, params["fromlat"]), parse(Float64, params["fromlon"]))
             to = Coord(parse(Float64, params["tolat"]), parse(Float64, params["tolon"]))
             g = load_graph(mgr.root, gspec)
             idx = build_grid_index(g)
             scenic = nothing
-            if adv > 0
+            if adv > 0 || hilliness != 0       # scenic blend and hilliness knob both need ingredients
                 sspec = scenic_spec(region; source_pbf = mgr.source_pbf, graph_hash = version_hash(gspec))
                 status(mgr.root, sspec).valid && (scenic = load_region_scenic(mgr.root, region; source_pbf = mgr.source_pbf))
             end
-            r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv)
+            r = find_route(g, idx, p, from, to; scenic = scenic, adventurousness = adv, hilliness = hilliness)
             r === nothing && return (404, JSON3.write(Dict("error" => "no route found under profile $(p.name)")))
             return (200, JSON3.write(_route_geojson(r)))
         elseif method == "GET" && path == "/scenic/field"

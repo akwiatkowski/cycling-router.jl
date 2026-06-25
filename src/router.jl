@@ -39,22 +39,27 @@ function _reconstruct(g::RoadGraph, came_from, came_edge, src::Int, dst::Int, co
 end
 
 """
-    astar(g, profile, src, dst; scenic=nothing, adventurousness=0, diversity_w=1, quiet_w=1) -> Union{PathResult,Nothing}
+    astar(g, profile, src, dst; scenic=nothing, adventurousness=0, diversity_w=1, quiet_w=1, hilliness=0) -> Union{PathResult,Nothing}
 
 Least-cost path between node indices `src` and `dst`, or `nothing` if unreachable. Cost is the
-profile edge cost, optionally multiplied by a SCENIC PENALTY when `scenic` (a `ScenicIngredients`)
-and `adventurousness>0` are given: `1 + adventurousness·boring`, where `boring` blends low
-diversity and low quietness. The penalty is ≥1 (a beautiful edge is neutral, a dull/noisy one is
-penalized), so the haversine heuristic stays admissible. `src == dst` is a trivial result.
+profile edge cost, optionally adjusted by two independent ≥1 multipliers (both need `scenic`, a
+`ScenicIngredients`):
+- a SCENIC PENALTY when `adventurousness>0`: `1 + adventurousness·boring`, where `boring` blends
+  low diversity and low quietness (terrain is NOT in this blend);
+- a HILLINESS preference when `hilliness≠0` (∈[−1,+1]): `+1` seeks hilly ground (penalizes flat),
+  `−1` seeks flat (penalizes hilly) — see `HILLINESS_STRENGTH`.
+Both stay ≥1 (a desirable edge is neutral, an undesirable one is penalized), so the haversine
+heuristic stays admissible. `src == dst` is a trivial result.
 """
 function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer;
                scenic = nothing, adventurousness::Real = 0.0,
-               diversity_w::Real = 1.0, quiet_w::Real = 1.0, terrain_w::Real = TERRAIN_WEIGHT)
+               diversity_w::Real = 1.0, quiet_w::Real = 1.0, hilliness::Real = 0.0)
     (1 <= src <= g.n_nodes && 1 <= dst <= g.n_nodes) || throw(BoundsError(g, (src, dst)))
     src == dst && return PathResult([Int(src)], Int[], 0.0, 0.0)
 
     use_scenic = scenic !== nothing && adventurousness > 0
-    wsum = diversity_w + quiet_w + terrain_w
+    use_hills = scenic !== nothing && hilliness != 0
+    wsum = diversity_w + quiet_w
 
     tlat, tlon = dequantize(g.lat[dst]), dequantize(g.lon[dst])
     h(v) = haversine(dequantize(g.lat[v]), dequantize(g.lon[v]), tlat, tlon)
@@ -79,9 +84,13 @@ function astar(g::RoadGraph, profile::Profile, src::Integer, dst::Integer;
             isinf(c) && continue                    # forbidden by profile
             if use_scenic
                 boring = (diversity_w * (1.0 - scenic.diversity[e]) +
-                          quiet_w * (1.0 - scenic.quiet[e]) +
-                          terrain_w * (1.0 - scenic.terrain[e])) / wsum
+                          quiet_w * (1.0 - scenic.quiet[e])) / wsum
                 c *= 1.0 + adventurousness * boring
+            end
+            if use_hills
+                t = scenic.terrain[e]
+                undesir = hilliness > 0 ? (1.0 - t) : Float64(t)   # seek hills → flat is bad; vice-versa
+                c *= 1.0 + HILLINESS_STRENGTH * abs(hilliness) * undesir
             end
             tentative = gscore[u] + c
             if tentative < gscore[v]
