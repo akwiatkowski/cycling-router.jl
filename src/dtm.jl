@@ -43,6 +43,9 @@ const DTM5M_SAMPLE_DEG = 0.012
 
 "DTM source providers to try, in order. 5 m (static files, reliable) first; 1 m WCS as last resort."
 const DTM_SOURCES = [:gugik5m, :gugik1m]
+
+"Verbose DTM diagnostics (per-point GetFeatureInfo outcomes, etc.) when `DTM_DEBUG` is set (≠0)."
+_dtm_debug() = get(ENV, "DTM_DEBUG", "0") != "0"
 # Stored as Int16 DECIMETERS (elevation × 10) → 0.1 m vertical precision. Poland's −1.8…2600 m
 # becomes −18…26000, well within Int16 (±32767), leaving −32768 free as the void sentinel.
 const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
@@ -164,17 +167,27 @@ function _gugik5m_sheets(bbox::BBox; report = (_) -> nothing)
         end
         lat += DTM5M_SAMPLE_DEG
     end
-    report("resolve 5m sheets — probing $(length(pts)) index points")
+    np = length(pts)
+    report("resolve 5m sheets — probing $np index points")
     rx = r"https://opendata\.geoportal\.gov\.pl/NumDaneWys/NMT/(\d+)/\d+_\d+_([A-Za-z0-9\-]+)\.asc"
     sheets = Dict{String,Tuple{Int,String}}()         # godło → (group, url); keep highest group (newest)
     lk = ReentrantLock()
+    responded = Threads.Atomic{Int}(0)                # GetFeatureInfo returned (not a curl error)
+    errored = Threads.Atomic{Int}(0)                  # GetFeatureInfo errored (HTTP fail / timeout)
+    withdata = Threads.Atomic{Int}(0)                 # response had ≥1 sheet URL
+    debug = _dtm_debug()
     asyncmap(pts; ntasks = DTM_FETCH_CONCURRENCY) do (plat, plon)
         html = try
-            _gugik5m_getfeatureinfo(plat, plon)
-        catch
+            h = _gugik5m_getfeatureinfo(plat, plon); Threads.atomic_add!(responded, 1); h
+        catch e
+            Threads.atomic_add!(errored, 1)
+            debug && @warn "5m GetFeatureInfo errored" point = (round(plat, digits = 4), round(plon, digits = 4)) err = sprint(showerror, e)
             return nothing
         end
-        for m in eachmatch(rx, html)
+        ms = collect(eachmatch(rx, html))
+        isempty(ms) ? (debug && @info "5m point: response had no sheet URLs" point = (round(plat, digits = 4), round(plon, digits = 4)) bytes = length(html)) :
+            Threads.atomic_add!(withdata, 1)
+        for m in ms
             grp = parse(Int, m.captures[1])
             godlo = m.captures[2]
             lock(lk) do
@@ -183,6 +196,10 @@ function _gugik5m_sheets(bbox::BBox; report = (_) -> nothing)
         end
         nothing
     end
+    report("resolve 5m sheets — $(length(sheets)) sheets ($(responded[])/$np responded, $(errored[]) errored, $(withdata[]) with data)")
+    isempty(sheets) && error("no 5m sheets for bbox $(bbox): probed $np pts → $(responded[]) responded, " *
+                             "$(errored[]) errored, $(withdata[]) had sheet URLs " *
+                             "(high 'errored' ⇒ WMS throttling/transient; responded-but-0-data ⇒ no 5m coverage or parse miss)")
     return String[v[2] for v in values(sheets)]
 end
 
@@ -288,7 +305,8 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     relief_m = nvalid == 0 ? 0.0 : (vmax - vmin) * DTM_VERTICAL_SCALE
     (void_frac > DTM_SANITY_MAX_VOID_FRAC || relief_m < DTM_MIN_RELIEF_M) &&
         error("DTM for bbox $(bbox) failed sanity (void=$(round(void_frac, digits = 2)), " *
-              "relief=$(round(relief_m, digits = 1))m) — not caching")
+              "relief=$(round(relief_m, digits = 1))m, from $(length(lowres)) source tiles) — not caching " *
+              "(high void ⇒ the resolved sheets/tiles didn't cover the chunk; likely missed sheets)")
 
     open(io -> write(io, dm), joinpath(work, "dm.i16"), "w")
     open(joinpath(dir, key * ".json"), "w") do io       # sidecar first
