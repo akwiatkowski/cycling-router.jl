@@ -47,6 +47,31 @@ const NEUTRAL_RO = Profile("neutral", Dict{CyclingRouter.HighwayClass,Float64}()
         @test all(o.detour_pct >= -1e-9 for o in opts)
     end
 
+    @testset "route detail: elevation profile + segments + option dict" begin
+        a, b = nodecoord(g, 1), nodecoord(g, g.n_nodes)
+        m = n_edges(g)
+        scenic = ScenicIngredients(fill(0.8f0, m), fill(0.3f0, m), fill(0.5f0, m))
+        opts = suggest_routes(g, idx, NEUTRAL_RO, a, b; scenic = scenic)
+        elev = (lat, lon) -> 100.0 + 1000.0 * lat            # rises northward
+
+        h, gain, loss = elevation_profile(opts[1].route.coords, elev)
+        @test length(h) == length(opts[1].route.coords)
+        @test gain >= 0 && loss >= 0
+
+        segs = route_segments(g, opts[1].path, scenic; seg_m = 500.0)
+        @test !isempty(segs)
+        @test all(s.dominant == "diversity" for s in segs)   # diversity 0.8 > terrain 0.5 > quiet 0.3
+        @test sum(s.length_km for s in segs) ≈ opts[1].route.length_m / 1000 rtol = 0.02
+        @test isempty(route_segments(g, opts[1].path, nothing))   # no scenic → no segments
+
+        d = route_option_detail(g, opts[1], scenic, elev)
+        for k in ("label", "length_km", "coordinates", "elevation_m", "climb_m", "scenic", "surface_km", "segments")
+            @test haskey(d, k)
+        end
+        @test d["scenic"]["diversity"] ≈ 0.8 atol = 1e-3
+        @test length(d["elevation_m"]) == length(d["coordinates"])
+    end
+
     @testset "GPX output" begin
         r = find_route(g, idx, NEUTRAL_RO, nodecoord(g, 1), nodecoord(g, g.n_nodes))
         gpx = to_gpx(r; name="Test & Route")

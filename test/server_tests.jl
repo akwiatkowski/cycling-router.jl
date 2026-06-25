@@ -60,6 +60,22 @@ end
         end
     end
 
+    @testset "POST /route-job + GET /route-job/{id}" begin
+        mktempdir() do root
+            mgr = stub_mgr(root)
+            rp = Dict("fromlat"=>"52.40","fromlon"=>"16.90","tolat"=>"52.45","tolon"=>"16.95",
+                      "profile"=>"gravel","hilliness"=>"65","name"=>"A-B")
+            code, body = route(mgr, "POST", "/route-job", rp)
+            @test code == 202
+            id = JSON3.read(body).id
+            code2, body2 = route(mgr, "GET", "/route-job/$id", Dict{String,String}())
+            @test code2 == 200 && JSON3.read(body2).status == "queued"
+            # unknown profile → 400 (before enqueue)
+            @test route(mgr, "POST", "/route-job", merge(rp, Dict("profile"=>"unicycle")))[1] == 400
+            @test route(mgr, "GET", "/route-job/abc", Dict{String,String}())[1] == 400
+        end
+    end
+
     @testset "errors → 4xx, never a crash" begin
         mktempdir() do root
             mgr = stub_mgr(root)

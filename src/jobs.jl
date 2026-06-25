@@ -132,7 +132,9 @@ function job_dict(j::Job)
         d["elapsed"] = round((j.finished === nothing ? time() : j.finished) - j.started, digits = 1)
     end
     isempty(j.log) || (d["log"] = [Dict("stage" => s, "t" => round(t, digits = 1)) for (s, t) in j.log])
-    if j.result !== nothing && j.result isa NamedTuple
+    if j.result isa Dict
+        d["result"] = j.result                  # already JSON-ready (e.g. a route-job payload)
+    elseif j.result isa NamedTuple
         d["result"] = Dict{String,Any}("built" => get(j.result, :built, nothing))
         haskey(j.result, :dir) && (d["result"]["dir"] = j.result.dir)
         haskey(j.result, :seconds) && (d["result"]["seconds"] = j.result.seconds)

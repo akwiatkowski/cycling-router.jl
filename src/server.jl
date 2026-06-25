@@ -419,6 +419,27 @@ function route(mgr::JobManager, method::AbstractString, path::AbstractString, pa
             id = submit!(mgr, region; label = region.name, est_seconds = est.total_seconds)
             return (202, JSON3.write(Dict("id" => id, "status" => "queued",
                                           "est_seconds" => round(est.total_seconds, digits = 1))))
+        elseif method == "POST" && path == "/route-job"
+            # Async A→B route generation for possible-trips: builds the corridor if needed, then
+            # routes. Poll GET /route-job/{id}; the result carries the full option set + detail.
+            f(k) = parse(Float64, string(params[k]))
+            prof = string(get(params, "profile", "gravel"))
+            try
+                profile(prof)
+            catch
+                return (400, JSON3.write(Dict("error" => "unknown profile '$(prof)'")))
+            end
+            h0 = haskey(params, "hilliness") ? parse(Float64, string(params["hilliness"])) : HILLINESS_DEFAULT_0_100
+            req = RouteRequest(Coord(f("fromlat"), f("fromlon")), Coord(f("tolat"), f("tolon")),
+                               prof, clamp((h0 - 50.0) / 50.0, -1.0, 1.0), string(get(params, "name", "route")))
+            id = submit!(mgr, req; label = "route $(req.name)")
+            return (202, JSON3.write(Dict("id" => id, "status" => "queued")))
+        elseif method == "GET" && startswith(path, "/route-job/")
+            id = tryparse(Int, path[length("/route-job/")+1:end])
+            id === nothing && return (400, JSON3.write(Dict("error" => "bad job id")))
+            j = job_status(mgr, id)
+            j === nothing && return (404, JSON3.write(Dict("error" => "no such job")))
+            return (200, JSON3.write(job_dict(j)))
         elseif method == "GET" && path == "/jobs"
             return (200, JSON3.write([job_dict(j) for j in all_jobs(mgr)]))
         elseif method == "GET" && startswith(path, "/jobs/")
@@ -498,6 +519,8 @@ function register_routes!(mgr::JobManager)
     @post "/jobs" req -> _resp(route(mgr, "POST", "/jobs", _params(req)))
     @get "/jobs" req -> _resp(route(mgr, "GET", "/jobs", _params(req)))
     @get "/jobs/{id}" (req, id::Int) -> _resp(route(mgr, "GET", "/jobs/$id", _params(req)))
+    @post "/route-job" req -> _resp(route(mgr, "POST", "/route-job", _params(req)))
+    @get "/route-job/{id}" (req, id::Int) -> _resp(route(mgr, "GET", "/route-job/$id", _params(req)))
     return nothing
 end
 
@@ -509,7 +532,9 @@ A JobManager whose jobs build the FULL area artifact (graph + scenic). The previ
 """
 preview_manager(root::AbstractString, source_pbf::AbstractString) =
     JobManager(root, source_pbf;
-               build_fn = (region, report) -> build_region_full(root, region; source_pbf = source_pbf, report = report))
+               build_fn = (payload, report) -> payload isa RouteRequest ?
+                   run_route_job(root, source_pbf, payload; report = report) :
+                   build_region_full(root, payload; source_pbf = source_pbf, report = report))
 
 """
     serve_api(mgr; host=\"127.0.0.1\", port=8080, async=true)
