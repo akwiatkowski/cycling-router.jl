@@ -43,6 +43,8 @@ const SANITY = get(ENV, "DTM_SANITY", "1") != "0"   # cross-check each chunk aga
 # multi-day run can afford patience and we want COMPLETE GUGiK coverage (strict — no SRTM gaps).
 const CONC    = parse(Int, get(ENV, "DTM_CONCURRENCY", "3"))
 const RETRIES = parse(Int, get(ENV, "DTM_RETRIES", "6"))
+# Provider order to try, comma-separated (e.g. "gugik5m" for 5 m only, skipping the 1 m WCS fallback).
+const SOURCES = Symbol.(strip.(split(get(ENV, "DTM_SOURCES", "gugik5m,gugik1m"), ",")))
 
 # Enumerate chunk bboxes snapped to a global STEP grid, so chunk keys are stable across runs
 # (a resumed run hits the exact same cache files).
@@ -71,7 +73,7 @@ function main()
             "$(round(AREA.max_lat,digits=2)),$(round(AREA.max_lon,digits=2))")
     println("  chunks    : $n × $(STEP)°   (~$(round(Int, total_km2)) km², $(RES_M) m output)")
     println("  cache dir : $(dtm_cache_dir())")
-    println("  source    : 5 m static sheets preferred, 1 m WCS as last resort")
+    println("  source    : $(join(SOURCES, " → "))$(SOURCES == [:gugik5m] ? "  (5 m only, no 1 m fallback)" : "")")
     println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 5 m source. Resume-safe — Ctrl-C any time.")
     println("  mode      : strict — a chunk with any failed tile is retried next run, never SRTM-filled " *
             "($(CONC) conn, $(RETRIES) retries/tile)")
@@ -92,7 +94,7 @@ function main()
         tchunk = @elapsed try
             # strict: a chunk with ANY failed tile errors out (not cached) → retried on the next
             # run, never silently filled with coarser SRTM. The build/preview path stays lenient.
-            p = fetch_region_dtm(c; resolution_m = RES_M, report = prog(i),
+            p = fetch_region_dtm(c; resolution_m = RES_M, report = prog(i), sources = SOURCES,
                                  concurrency = CONC, retries = RETRIES, strict = true)
             # SRTM cross-check (validates cached chunks too); re-fetch ONCE if it looks corrupt.
             if SANITY
@@ -101,7 +103,7 @@ function main()
                     suspicious += 1
                     md = isnan(chk.mean_abs_diff) ? "n/a" : string(round(chk.mean_abs_diff, digits = 1), "m")
                     @warn "chunk $i diverges from SRTM — re-fetching" bbox = c void = round(chk.void_frac, digits = 2) meandiff = md
-                    p = fetch_region_dtm(c; resolution_m = RES_M, force = true, report = prog(i),
+                    p = fetch_region_dtm(c; resolution_m = RES_M, force = true, report = prog(i), sources = SOURCES,
                                          concurrency = CONC, retries = RETRIES, strict = true)
                     sanity_check_dtm(p).ok || @warn "chunk $i still off after re-fetch — left for review" bbox = c
                 end
