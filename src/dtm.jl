@@ -27,6 +27,22 @@ const DTM_TILE_RETRIES = 3
 # Seconds to wait before re-attempting a failed tile, × attempt number — gives the (rate-limited /
 # overloaded) WCS time to recover instead of hammering it, which is what causes the failures.
 const DTM_RETRY_BACKOFF_S = 3.0
+
+# ── 5 m provider (preferred): static ASCII-GRID sheet download ────────────────────────────────
+# GUGiK also publishes NMT at 5 m as STATIC per-sheet ASCII-GRID files (PL-1992 horizontal /
+# PL-EVRF2007-NH vertical, ~0.5 m error). Static files have none of the WCS overload fragility and
+# are ~25× smaller than 1 m. We find the covering sheets by point-sampling the skorowidz WMS
+# GetFeatureInfo (which returns each sheet's opendata `.asc` URL), then download + reproject them.
+# The KRON86↔EVRF2007 vertical offset (tens of cm, ~constant) is irrelevant for terrain (slope).
+const GUGIK_NMT5M_WMS = "https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/WMS/SheetsGrid5mEVRF2007"
+const GUGIK_NMT5M_LAYERS = "SkorowidzeNMT2024,SkorowidzeNMT2023,SkorowidzeNMT2022iStarsze"  # newest→oldest
+const GUGIK_NMT5M_SRS = "EPSG:2180"          # PL-1992; the .asc carries no CRS, so we set it
+# GetFeatureInfo sampling step (deg). A 1:5000 sheet is ~2.2 km × 2.4 km (≈0.02°×0.03°), so a step
+# below that hits every covering sheet. Smaller = more index requests but no missed sheets.
+const DTM5M_SAMPLE_DEG = 0.012
+
+"DTM source providers to try, in order. 5 m (static files, reliable) first; 1 m WCS as last resort."
+const DTM_SOURCES = [:gugik5m, :gugik1m]
 # Stored as Int16 DECIMETERS (elevation × 10) → 0.1 m vertical precision. Poland's −1.8…2600 m
 # becomes −18…26000, well within Int16 (±32767), leaving −32768 free as the void sentinel.
 const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
@@ -51,11 +67,13 @@ end
 
 Lazily download & cache the GUGiK NMT bare-earth DTM for `bbox` (WGS84). Returns the path to a
 cached gzipped raw Int16 grid (`.i16.gz`, decimeters) + `.json` geo sidecar at ~`resolution_m`.
-Reuses the cache unless `force`. Resume-safe: the gz is committed last via an atomic rename.
+Reuses the cache unless `force`. Resume-safe: the gz is committed last via an atomic rename, and
+each provider's downloads persist between runs so a re-run only fetches what's still missing.
 
-Pipeline: tile the bbox at `tile_deg` → fetch each native-1 m tile via WCS `GetCoverage`
-(SUBSET only — server-side scaling is broken), `DTM_FETCH_CONCURRENCY` tiles at a time →
-`gdalwarp` downsample+reproject each to WGS84 Float32 → mosaic → ×10 → Int16 decimeters → gzip.
+Tries `sources` in order (default `DTM_SOURCES`): **5 m** static `.asc` sheets (preferred —
+reliable, ~25× smaller) then the **1 m** WCS tiles (last resort). Each provider yields WGS84
+Float32 tiles downsampled to `resolution_m`; they're mosaicked → ×10 → Int16 decimeters → gzip,
+after a degeneracy guard rejects corrupt (all-zero/void) output.
 """
 # Fetch ONE native-1 m tile (EPSG:2180 GeoTIFF) for a sub-bbox via WCS GetCoverage (SUBSET only).
 function _fetch_native_tile(lon1, lat1, lon2, lat2, path)
@@ -72,22 +90,15 @@ function _fetch_native_tile(lon1, lat1, lon2, lat2, path)
     return path
 end
 
-function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTION_M,
-                          force::Bool = false, tile_deg::Real = DTM_TILE_DEG,
-                          concurrency::Integer = DTM_FETCH_CONCURRENCY, retries::Integer = DTM_TILE_RETRIES,
-                          strict::Bool = false, report::Function = (_) -> nothing)
-    dir = dtm_cache_dir()
-    mkpath(dir)
-    key = @sprintf("dtm_%.4f_%.4f_%.4f_%.4f_%02dm",
-                   bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon, round(Int, resolution_m))
-    out = joinpath(dir, key * ".i16.gz")     # raw Int16 grid, gzipped (smaller than GeoTIFF + pure-Julia read)
-    (!force && isfile(out)) && (report("elevation — using cached DTM"); return out)
+# --- DTM source providers ---------------------------------------------------------------------
+# Each returns `(tiles, downloads)`: `tiles` = WGS84 Float32 rasters (downsampled to resolution_m)
+# to mosaic; `downloads` = the persistent files to reclaim once the chunk is fully cached. On
+# failure those persistent files STAY, so a re-run resumes without re-downloading the good ones.
 
-    work = mktempdir()
-    deg = resolution_m / 111_320       # target grid step in degrees
-    # Enumerate the native-1 m sub-tiles covering the bbox, then fetch + downsample them
-    # CONCURRENTLY (the server throttles per connection; concurrency is a near-linear multiplier).
-    tiles = NTuple{4,Float64}[]      # (lat, lon, lat2, lon2)
+"1 m WCS provider (last resort): fetch native-1 m tiles concurrently and downsample locally."
+function _gugik1m_tiles(bbox::BBox, work, tcache, resolution_m; tile_deg, concurrency, retries, strict, report)
+    deg = resolution_m / 111_320
+    tiles = NTuple{4,Float64}[]                       # (lat, lon, lat2, lon2)
     lat = bbox.min_lat
     while lat < bbox.max_lat - 1e-9
         lat2 = min(lat + tile_deg, bbox.max_lat)
@@ -99,50 +110,155 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         lat += tile_deg
     end
     ntiles = length(tiles)
-    # Downsampled tiles PERSIST here between runs, so a re-run never re-downloads a good tile — it
-    # only fetches the ones still missing. Tiles are reclaimed once their chunk is fully cached.
-    tcache = joinpath(dir, "_tiles"); mkpath(tcache)
-    done = Threads.Atomic{Int}(0)            # tiles ready (atomic: asyncmap runs them concurrently)
+    done = Threads.Atomic{Int}(0)
     report("fetch elevation — 0/$ntiles GUGiK 1m tiles (~$(round(Int, area_km2(bbox) * 4.2)) MB)")
-    lowres = asyncmap(tiles; ntasks = concurrency) do (tlat, tlon, tlat2, tlon2)
+    low_tiles = asyncmap(tiles; ntasks = concurrency) do (tlat, tlon, tlat2, tlon2)
         low = joinpath(tcache, @sprintf("t_%.4f_%.4f_%02dm.tif", tlat, tlon, round(Int, resolution_m)))
-        isfile(low) &&                       # already downsampled on a previous run → reuse, never re-fetch
+        isfile(low) &&                                # downsampled on a previous run → reuse, never re-fetch
             (report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles (cached tile)"); return low)
-        raw = joinpath(work, @sprintf("t_%.4f_%.4f.tif", tlat, tlon))
-        # Retry the whole fetch+warp: under concurrency the server sometimes returns a TRUNCATED
-        # TIFF that only fails when gdalwarp reads it, so a re-fetch (after a backoff) is the fix.
+        raw = joinpath(work, @sprintf("n_%.4f_%.4f.tif", tlat, tlon))
+        # Retry the whole fetch+warp: the server sometimes returns a truncated TIFF that only fails
+        # when gdalwarp reads it; a re-fetch (after a backoff) is the fix. Write .part then rename.
         for attempt in 1:retries
             try
-                attempt > 1 && sleep(DTM_RETRY_BACKOFF_S * (attempt - 1))   # back off so the WCS recovers
+                attempt > 1 && sleep(DTM_RETRY_BACKOFF_S * (attempt - 1))
                 _fetch_native_tile(tlon, tlat, tlon2, tlat2, raw)
-                # downsample 1 m → target res (average), reproject WGS84, snap to a common grid.
-                # Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
-                # gdalwarp stderr → devnull: a truncated tile spams TIFF errors we already handle.
-                # Write to a .part then rename, so an interrupted warp never leaves a half tile cached.
                 run(pipeline(`gdalwarp -q $raw $(low * ".part") -t_srs EPSG:4326 -tr $deg $deg -tap -r average
                               -ot Float32 -dstnodata -9999 -overwrite`, stderr = devnull))
-                mv(low * ".part", low; force = true)
-                rm(raw; force = true)        # discard the heavy 1 m tile immediately
+                mv(low * ".part", low; force = true); rm(raw; force = true)
                 report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles GUGiK 1m tiles")
                 return low
             catch err
                 rm(raw; force = true); rm(low * ".part"; force = true)
-                attempt == retries && @warn "DTM tile failed after $retries attempts" tile = (tlat, tlon)
+                attempt == retries && @warn "1m tile failed after $retries attempts" tile = (tlat, tlon)
             end
         end
         return nothing
     end
-    lowres = String[t for t in lowres if t !== nothing]
-    nfail = ntiles - length(lowres)
-    # STRICT (the prefetch): refuse to cache a partial DTM — fail so the chunk is retried later,
-    # never silently SRTM-filled. The good tiles STAY in _tiles/, so the re-run only fetches the
-    # missing ones. NON-strict (interactive): skip the gaps; the sampler fills them from SRTM.
+    present = String[t for t in low_tiles if t !== nothing]
+    nfail = ntiles - length(present)
     strict && nfail > 0 &&
-        error("$nfail/$ntiles GUGiK tiles failed for bbox $(bbox); not caching a partial DTM (strict). " *
-              "$(length(lowres)) good tiles kept for resume — re-run to fetch only the missing $nfail.")
-    isempty(lowres) && error("all $ntiles DTM tiles failed for bbox $(bbox)")
+        error("$nfail/$ntiles 1m tiles failed for bbox $(bbox); $(length(present)) kept in _tiles/ for resume")
+    isempty(present) && error("all $ntiles 1m tiles failed for bbox $(bbox)")
+    return present, present                           # downsampled tiles persist in tcache → reclaim on success
+end
 
-    report("elevation — mosaic + compress ($(length(lowres))/$ntiles tiles)")
+# One skorowidz GetFeatureInfo at (lat, lon) → HTML listing the covering sheets' opendata .asc URLs.
+function _gugik5m_getfeatureinfo(lat, lon)
+    d = DTM5M_SAMPLE_DEG / 3
+    url = string(GUGIK_NMT5M_WMS, "?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetFeatureInfo",
+                 "&LAYERS=", GUGIK_NMT5M_LAYERS, "&QUERY_LAYERS=", GUGIK_NMT5M_LAYERS,
+                 "&CRS=EPSG:4326&BBOX=", lat - d, ",", lon - d, ",", lat + d, ",", lon + d,
+                 "&WIDTH=101&HEIGHT=101&I=50&J=50&INFO_FORMAT=text/html&FEATURE_COUNT=30")
+    return read(pipeline(`curl -fs --retry 2 --retry-all-errors --max-time 60 $url`, stderr = devnull), String)
+end
+
+"Resolve the 5 m `.asc` sheet URLs covering `bbox` by point-sampling the skorowidz WMS."
+function _gugik5m_sheets(bbox::BBox; report = (_) -> nothing)
+    pts = NTuple{2,Float64}[]
+    lat = bbox.min_lat
+    while lat <= bbox.max_lat + DTM5M_SAMPLE_DEG
+        lon = bbox.min_lon
+        while lon <= bbox.max_lon + DTM5M_SAMPLE_DEG
+            push!(pts, (lat, lon)); lon += DTM5M_SAMPLE_DEG
+        end
+        lat += DTM5M_SAMPLE_DEG
+    end
+    report("resolve 5m sheets — probing $(length(pts)) index points")
+    rx = r"https://opendata\.geoportal\.gov\.pl/NumDaneWys/NMT/(\d+)/\d+_\d+_([A-Za-z0-9\-]+)\.asc"
+    sheets = Dict{String,Tuple{Int,String}}()         # godło → (group, url); keep highest group (newest)
+    lk = ReentrantLock()
+    asyncmap(pts; ntasks = DTM_FETCH_CONCURRENCY) do (plat, plon)
+        html = try
+            _gugik5m_getfeatureinfo(plat, plon)
+        catch
+            return nothing
+        end
+        for m in eachmatch(rx, html)
+            grp = parse(Int, m.captures[1])
+            godlo = m.captures[2]
+            lock(lk) do
+                (!haskey(sheets, godlo) || sheets[godlo][1] < grp) && (sheets[godlo] = (grp, m.match))
+            end
+        end
+        nothing
+    end
+    return String[v[2] for v in values(sheets)]
+end
+
+"5 m provider (preferred): download covering `.asc` sheets and reproject+downsample to resolution_m."
+function _gugik5m_tiles(bbox::BBox, work, ascdir, resolution_m; concurrency, strict, report)
+    urls = _gugik5m_sheets(bbox; report = report)
+    isempty(urls) && error("no 5m sheets found for bbox $(bbox)")
+    deg = resolution_m / 111_320
+    n = length(urls)
+    done = Threads.Atomic{Int}(0)
+    report("fetch elevation — 0/$n GUGiK 5m sheets")
+    res = asyncmap(urls; ntasks = concurrency) do url
+        asc = joinpath(ascdir, basename(url))         # the downloaded source sheet — persists for resume
+        low = joinpath(work, replace(basename(url), ".asc" => ".tif"))
+        try
+            if !isfile(asc)
+                run(pipeline(`curl -fs --retry 3 --retry-delay 2 --retry-all-errors --max-time 300 $url -o $(asc * ".part")`, stderr = devnull))
+                mv(asc * ".part", asc; force = true)
+            end
+            # .asc carries no CRS → set PL-1992; reproject to WGS84 + downsample to resolution_m.
+            run(pipeline(`gdalwarp -q -s_srs $GUGIK_NMT5M_SRS -t_srs EPSG:4326 -tr $deg $deg -tap -r average
+                          -ot Float32 -dstnodata -9999 -overwrite $asc $low`, stderr = devnull))
+            report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$n GUGiK 5m sheets")
+            return (low, asc)
+        catch err
+            rm(asc * ".part"; force = true); rm(low; force = true)
+            @warn "5m sheet failed" sheet = basename(url)
+            return nothing
+        end
+    end
+    ok = [r for r in res if r !== nothing]
+    nfail = n - length(ok)
+    strict && nfail > 0 &&
+        error("$nfail/$n 5m sheets failed for bbox $(bbox); downloaded ones kept in _asc/ for resume")
+    isempty(ok) && error("all $n 5m sheets failed for bbox $(bbox)")
+    return String[r[1] for r in ok], String[r[2] for r in ok]   # (tiles to mosaic, .asc to reclaim)
+end
+
+function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTION_M,
+                          force::Bool = false, tile_deg::Real = DTM_TILE_DEG,
+                          concurrency::Integer = DTM_FETCH_CONCURRENCY, retries::Integer = DTM_TILE_RETRIES,
+                          strict::Bool = false, sources::AbstractVector{Symbol} = DTM_SOURCES,
+                          report::Function = (_) -> nothing)
+    dir = dtm_cache_dir()
+    mkpath(dir)
+    key = @sprintf("dtm_%.4f_%.4f_%.4f_%.4f_%02dm",
+                   bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon, round(Int, resolution_m))
+    out = joinpath(dir, key * ".i16.gz")     # raw Int16 grid, gzipped (smaller than GeoTIFF + pure-Julia read)
+    (!force && isfile(out)) && (report("elevation — using cached DTM"); return out)
+
+    work = mktempdir()
+    tcache = joinpath(dir, "_tiles"); mkpath(tcache)   # 1m downsampled tiles persist here (resume)
+    ascdir = joinpath(dir, "_asc"); mkpath(ascdir)     # 5m source .asc sheets persist here (resume)
+
+    # Try each provider in order — 5 m static sheets preferred, 1 m WCS as last resort. The first
+    # that yields tiles wins; a provider that can't cover the bbox (under strict) raises → next one.
+    lowres = String[]
+    reclaim = String[]                                 # downloaded files to delete once fully cached
+    for src in sources
+        try
+            report("elevation — source: $(src)")
+            lowres, reclaim = src === :gugik5m ?
+                _gugik5m_tiles(bbox, work, ascdir, resolution_m; concurrency = concurrency, strict = strict, report = report) :
+                _gugik1m_tiles(bbox, work, tcache, resolution_m; tile_deg = tile_deg, concurrency = concurrency,
+                               retries = retries, strict = strict, report = report)
+            isempty(lowres) || break
+        catch err
+            @warn "DTM source $(src) failed; trying next" exception = err
+            lowres = String[]
+            reclaim = String[]
+        end
+    end
+    isempty(lowres) && (rm(work; recursive = true, force = true);
+                        error("all DTM sources $(sources) failed for bbox $(bbox)"))
+
+    report("elevation — mosaic + compress ($(length(lowres)) tiles)")
     vrt = joinpath(work, "mosaic.vrt")
     run(`gdalbuildvrt -q $vrt $lowres`)
     info = JSON3.read(read(`gdalinfo -json $vrt`, String))
@@ -182,8 +298,8 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
     tmp = out * ".tmp"
     run(pipeline(`gzip -9 -c $(joinpath(work, "dm.i16"))`; stdout = tmp))   # → compact .i16.gz cache
     mv(tmp, out; force = true)        # commit the gz LAST (atomic rename) ⇒ isfile(out) means complete
-    # The chunk is now fully cached, so its per-tile copies are redundant — reclaim the disk.
-    for t in lowres; rm(t; force = true); end
+    # The chunk is now fully cached, so the downloaded source files are redundant — reclaim the disk.
+    for t in reclaim; rm(t; force = true); end
     rm(work; recursive = true, force = true)
     return out
 end

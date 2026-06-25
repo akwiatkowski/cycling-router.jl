@@ -64,15 +64,15 @@ function main()
     chunks = chunk_bboxes(AREA, STEP)
     n = length(chunks)
     total_km2 = sum(area_km2(c) for c in chunks)
-    est_transfer = round(Int, total_km2 * 4.2e6)        # ~4.2 MB/km² of native-1 m source transfer
+    est_transfer = round(Int, total_km2 * 0.23e6)       # ~0.23 MB/km² of 5 m source (1 m fallback ~18× more)
 
     println("GUGiK NMT prefetch")
     println("  area      : $(round(AREA.min_lat,digits=2)),$(round(AREA.min_lon,digits=2)) → " *
             "$(round(AREA.max_lat,digits=2)),$(round(AREA.max_lon,digits=2))")
     println("  chunks    : $n × $(STEP)°   (~$(round(Int, total_km2)) km², $(RES_M) m output)")
     println("  cache dir : $(dtm_cache_dir())")
-    println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 1 m source at ~3 MB/s " *
-            "(≈ $(M.format_duration(est_transfer / 3e6))). Resume-safe — Ctrl-C any time.")
+    println("  source    : 5 m static sheets preferred, 1 m WCS as last resort")
+    println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 5 m source. Resume-safe — Ctrl-C any time.")
     println("  mode      : strict — a chunk with any failed tile is retried next run, never SRTM-filled " *
             "($(CONC) conn, $(RETRIES) retries/tile)")
     SANITY && println("  sanity    : each chunk cross-checked vs SRTM (re-fetched once if it diverges)")
