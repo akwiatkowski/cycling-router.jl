@@ -56,29 +56,41 @@ const PROFILE_ROAD = Profile("road",
     1.5, 1.5)
 
 """
-Gravel bike: PREFERS unpaved ground (tracks/gravel) over tarmac. Gravel surface is ideal, paved is
-mildly penalized so routes favour the rough-but-quiet; singletrack ok, hiking trails discouraged.
+Gravel bike: a road bike that also ACCEPTS dirt/ground (small penalty, not forbidden). It still
+prefers paved minor roads — road-class focus 4th (unclassified) > 3rd (tertiary), the rest as the
+road profile — but gravel/track surfaces are rideable, just mildly penalised; hiking trails are
+discouraged.
 """
 const PROFILE_GRAVEL = Profile("gravel",
-    Dict(HW_TRACK => 1.0, HW_PATH => 1.2, HW_BRIDLEWAY => 1.3, HW_SECONDARY => 1.3,
-         HW_PRIMARY => 2.0, HW_STEPS => _FORBID),
-    Dict(PAVED => 1.15, GRAVEL => 1.0, SINGLETRACK => 1.4, HIKE => 3.0, UNKNOWN => 1.0),
-    1.0, 1.1)
+    Dict(HW_UNCLASSIFIED => 1.0, HW_TERTIARY => 1.1, HW_RESIDENTIAL => 1.2, HW_LIVING_STREET => 1.3,
+         HW_CYCLEWAY => 1.0, HW_SECONDARY => 1.6, HW_SERVICE => 1.5, HW_PRIMARY => 3.0,
+         HW_FOOTWAY => 2.0, HW_PEDESTRIAN => 2.0,
+         HW_TRACK => 1.3, HW_PATH => 1.6, HW_BRIDLEWAY => 1.7, HW_STEPS => _FORBID),
+    Dict(PAVED => 1.0, GRAVEL => 1.2, SINGLETRACK => 1.8, HIKE => 3.0, UNKNOWN => 1.1),
+    1.5, 1.3)
 
 """
-MTB: PREFERS ground tracks & singletrack; tarmac is the least-preferred surface. Avoids busy roads,
-tolerates rough/hiking terrain. Nothing off-road is forbidden.
+MTB: like gravel, but tarmac is heavily penalised, so routes strongly favour tracks/paths/
+singletrack and use roads only to link trails. Nothing off-road is forbidden.
 """
 const PROFILE_MTB = Profile("mtb",
-    Dict(HW_TRACK => 1.0, HW_PATH => 1.0, HW_BRIDLEWAY => 1.0, HW_SECONDARY => 1.5,
-         HW_PRIMARY => 2.5),
-    Dict(PAVED => 1.25, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.4, UNKNOWN => 1.0),
+    Dict(HW_TRACK => 1.0, HW_PATH => 1.0, HW_BRIDLEWAY => 1.0, HW_FOOTWAY => 1.3, HW_CYCLEWAY => 1.3,
+         HW_PEDESTRIAN => 1.5, HW_SERVICE => 1.6, HW_UNCLASSIFIED => 1.6, HW_TERTIARY => 1.7,
+         HW_RESIDENTIAL => 1.8, HW_LIVING_STREET => 1.8, HW_SECONDARY => 2.5, HW_PRIMARY => 3.5,
+         HW_STEPS => 3.0),
+    Dict(PAVED => 1.6, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.3, UNKNOWN => 1.0),
     1.0, 1.0)
 
-"Hike: anything goes; steps and dirt are fine; mild preference for trails over fast roads."
+"""
+Hike/foot: like MTB but roads are penalised even harder, and footways/steps/paths are first-class.
+For walking routes that hug trails and avoid tarmac wherever possible.
+"""
 const PROFILE_HIKE = Profile("hike",
-    Dict(HW_PRIMARY => 2.0, HW_SECONDARY => 1.3),
-    Dict(PAVED => 1.2, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.0, UNKNOWN => 1.0),
+    Dict(HW_PATH => 1.0, HW_TRACK => 1.0, HW_BRIDLEWAY => 1.0, HW_FOOTWAY => 1.0, HW_STEPS => 1.0,
+         HW_PEDESTRIAN => 1.0, HW_CYCLEWAY => 1.2, HW_SERVICE => 1.8, HW_UNCLASSIFIED => 2.0,
+         HW_TERTIARY => 2.1, HW_RESIDENTIAL => 2.2, HW_LIVING_STREET => 2.2, HW_SECONDARY => 3.0,
+         HW_PRIMARY => 4.0),
+    Dict(PAVED => 2.0, GRAVEL => 1.0, SINGLETRACK => 1.0, HIKE => 1.0, UNKNOWN => 1.0),
     1.0, 1.0)
 
 "Trekking/city: balanced all-rounder; prefers paved, tolerates gravel, avoids the rough stuff."

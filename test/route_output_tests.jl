@@ -27,6 +27,26 @@ const NEUTRAL_RO = Profile("neutral", Dict{CyclingRouter.HighwayClass,Float64}()
         @test haskey(r.surface_m, PAVED)          # the grid is all residential/paved
     end
 
+    @testset "suggest_routes: option set" begin
+        a, b = nodecoord(g, 1), nodecoord(g, g.n_nodes)
+        # no scenic → just the Fast baseline, matching the plain shortest path
+        only_fast = suggest_routes(g, idx, NEUTRAL_RO, a, b)
+        @test length(only_fast) == 1 && only_fast[1].label == "Fast" && only_fast[1].detour_pct == 0.0
+        @test only_fast[1].route.length_m ≈ astar(g, NEUTRAL_RO, 1, g.n_nodes).length_m
+
+        # with scenic ingredients → Fast first, labelled + deduped, never shorter than Fast
+        m = n_edges(g)
+        div = Float32[(e % 3 == 0) ? 1f0 : 0f0 for e in 1:m]   # deterministic scenic variation
+        scenic = ScenicIngredients(div, reverse(div), zeros(Float32, m))
+        opts = suggest_routes(g, idx, NEUTRAL_RO, a, b; scenic = scenic)
+        @test opts[1].label == "Fast"
+        @test allunique(o.label for o in opts)                  # one option per bucket
+        @test all(o.label in ("Fast", "Balanced", "Scenic", "Grand Tour") for o in opts)
+        Lfast = opts[1].route.length_m
+        @test all(o.route.length_m >= Lfast - 1e-6 for o in opts)   # scenic options never shorter
+        @test all(o.detour_pct >= -1e-9 for o in opts)
+    end
+
     @testset "GPX output" begin
         r = find_route(g, idx, NEUTRAL_RO, nodecoord(g, 1), nodecoord(g, g.n_nodes))
         gpx = to_gpx(r; name="Test & Route")

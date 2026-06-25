@@ -87,6 +87,62 @@ function find_route(g::RoadGraph, idx::GridIndex, p::Profile, from::Coord, to::C
     return materialize_route(g, path, p.name; scenic = scenic)
 end
 
+"""
+A suggested route option: a materialized `route`, its `label` (Fast / Balanced / Scenic / Grand
+Tour), the extra distance over the fastest route (`detour_pct`), and the internal scenic strength
+that produced it (0 for Fast).
+"""
+struct RouteOption
+    label::String
+    route::Route
+    detour_pct::Float64
+    scenic_strength::Float64
+end
+
+"""
+    suggest_routes(g, idx, profile, from, to; scenic, hilliness=0, diversity_w=1, quiet_w=1) -> Vector{RouteOption}
+
+Generate a SET of route choices: a **Fast** baseline (shortest under the profile) plus scenic
+alternatives at increasing detour (**Balanced / Scenic / Grand Tour**). Scenic quality (diversity +
+quietness) is always maximised; `hilliness` ∈ [−1,+1] applies to every scenic option. Candidates
+come from sweeping `ROUTE_SET_STRENGTHS`, then each `ROUTE_SET_TARGETS` bucket is filled by the
+candidate whose actual detour-vs-fast is closest to its target, de-duplicated by edge set. Returns
+just `[Fast]` when no `scenic` ingredients are supplied, or `[]` if `from`→`to` is unreachable.
+"""
+function suggest_routes(g::RoadGraph, idx::GridIndex, p::Profile, from::Coord, to::Coord;
+                        scenic = nothing, hilliness::Real = 0.0,
+                        diversity_w::Real = 1.0, quiet_w::Real = 1.0)
+    src = snap(g, idx, from); dst = snap(g, idx, to)
+    fast = astar(g, p, src, dst)
+    fast === nothing && return RouteOption[]
+    Lfast = max(fast.length_m, 1.0)
+    opts = RouteOption[RouteOption("Fast", materialize_route(g, fast, p.name; scenic = scenic), 0.0, 0.0)]
+    scenic === nothing && return opts
+
+    cands = NamedTuple{(:s, :path, :detour, :edges),Tuple{Float64,PathResult,Float64,Set{Int}}}[]
+    for s in ROUTE_SET_STRENGTHS
+        r = astar(g, p, src, dst; scenic = scenic, adventurousness = s, hilliness = hilliness,
+                  diversity_w = diversity_w, quiet_w = quiet_w)
+        r === nothing && continue
+        push!(cands, (s = s, path = r, detour = r.length_m / Lfast - 1.0, edges = Set(r.edges)))
+    end
+
+    seen = Set{Set{Int}}([Set(fast.edges)])      # dedupe each option vs the fast route and each other
+    for (label, tgt) in ROUTE_SET_TARGETS
+        best = nothing; bestd = Inf
+        for c in cands
+            c.edges in seen && continue
+            d = abs(c.detour - tgt)
+            d < bestd && (bestd = d; best = c)
+        end
+        best === nothing && continue
+        push!(seen, best.edges)
+        push!(opts, RouteOption(label, materialize_route(g, best.path, p.name; scenic = scenic),
+                                best.detour * 100, best.s))
+    end
+    return opts
+end
+
 _xml_escape(s) = replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&apos;")
 
 """

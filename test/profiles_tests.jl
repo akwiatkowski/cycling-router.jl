@@ -23,13 +23,25 @@ sf(c) = UInt8(Int(c))
         @test edge_cost(PROFILE_ROAD, 100.0, hw(HW_STEPS), sf(PAVED)) == Inf
     end
 
-    @testset "gravel/mtb prefer ground over tarmac" begin
-        # a gravel track beats an equal-length paved road for both off-road profiles
-        @test edge_cost(PROFILE_GRAVEL, 100.0, hw(HW_TRACK), sf(GRAVEL)) <
+    @testset "surface gradient: road → gravel → mtb → hike" begin
+        tert_paved = (hw(HW_TERTIARY), sf(PAVED))
+        grav_track = (hw(HW_TRACK), sf(GRAVEL))
+        # road penalty on a paved 3rd-class road grows road < gravel < mtb < hike
+        @test edge_cost(PROFILE_ROAD, 100.0, tert_paved...) <
+              edge_cost(PROFILE_GRAVEL, 100.0, tert_paved...) <
+              edge_cost(PROFILE_MTB, 100.0, tert_paved...) <
+              edge_cost(PROFILE_HIKE, 100.0, tert_paved...)
+        # road FORBIDS a gravel track; gravel tolerates it; mtb prefers it over gravel
+        @test edge_cost(PROFILE_ROAD, 100.0, grav_track...) == Inf
+        @test isfinite(edge_cost(PROFILE_GRAVEL, 100.0, grav_track...))
+        @test edge_cost(PROFILE_MTB, 100.0, grav_track...) < edge_cost(PROFILE_GRAVEL, 100.0, grav_track...)
+        # gravel road-class focus: 4th (unclassified) preferred over 3rd (tertiary)
+        @test edge_cost(PROFILE_GRAVEL, 100.0, hw(HW_UNCLASSIFIED), sf(PAVED)) <
               edge_cost(PROFILE_GRAVEL, 100.0, hw(HW_TERTIARY), sf(PAVED))
-        @test edge_cost(PROFILE_MTB, 100.0, hw(HW_TRACK), sf(GRAVEL)) <
-              edge_cost(PROFILE_MTB, 100.0, hw(HW_TERTIARY), sf(PAVED))
-        @test edge_cost(PROFILE_MTB, 100.0, hw(HW_PATH), sf(SINGLETRACK)) == 100.0   # mtb: singletrack ideal
+        # mtb/hike: a gravel track beats a paved road; mtb welcomes singletrack at neutral cost
+        @test edge_cost(PROFILE_MTB, 100.0, grav_track...) < edge_cost(PROFILE_MTB, 100.0, tert_paved...)
+        @test edge_cost(PROFILE_HIKE, 100.0, grav_track...) < edge_cost(PROFILE_HIKE, 100.0, tert_paved...)
+        @test edge_cost(PROFILE_MTB, 100.0, hw(HW_PATH), sf(SINGLETRACK)) == 100.0
     end
 
     @testset "profiles differ by riding style" begin

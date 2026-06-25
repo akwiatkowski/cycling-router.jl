@@ -110,6 +110,34 @@ preferred relief. Stays ≥ 1 so the A* haversine heuristic remains admissible.
 """
 const HILLINESS_STRENGTH = 1.5
 
+# ── Route suggestions (the detour set) ───────────────────────────────────────────────────────
+# Instead of one opaque "adventurousness" number, a query returns a SET of routes: a Fast baseline
+# (shortest under the profile) plus scenic alternatives that spend extra kilometres chasing
+# diversity/quietness. The user picks how far to detour. Candidates come from a scenic-strength
+# sweep, then each named bucket is filled by the candidate whose ACTUAL detour is closest to its
+# target (approximate budgets — labels describe, they don't hard-guarantee).
+
+"""
+Named detour buckets `(label, target_detour_fraction)` over the fast route's length. The swept
+candidate with detour closest to each target fills that bucket (deduped). E.g. `0.20` ≈ +20% km.
+Tune the targets to taste; add/remove buckets to change how many options appear.
+"""
+const ROUTE_SET_TARGETS = [("Balanced", 0.20), ("Scenic", 0.50), ("Grand Tour", 1.10)]
+
+"""
+Scenic-penalty strengths swept to generate route candidates (higher → more willing to detour
+through scenic/quiet areas). Spread wide enough to reach Grand-Tour detours on most geographies;
+results are bucketed by their measured detour and de-duplicated, so extra strengths are harmless.
+"""
+const ROUTE_SET_STRENGTHS = [0.3, 0.6, 1.0, 1.6, 2.4, 3.5, 5.0]
+
+"""
+Default hilliness preference for new queries, on the UI's 0–100 scale (50 = flat-neutral). 65 =
+a gentle lean toward some hills, per the product default. Mapped to the internal `[−1,+1]` knob as
+`(value − 50)/50` (so 65 → +0.30). See `HILLINESS_STRENGTH`.
+"""
+const HILLINESS_DEFAULT_0_100 = 65.0
+
 # ── Quietness scoring ──────────────────────────────────────────────────────────────────────
 
 """
