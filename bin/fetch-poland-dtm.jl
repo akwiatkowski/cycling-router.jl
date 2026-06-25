@@ -12,8 +12,13 @@
 # ⚠️  SCALE: the WCS only serves native 1 m, throttled to ~1 MB/s/connection (~3 MB/s aggregate).
 #     Poland is ~312,000 km² × ~4.2 MB/km² of 1 m source ≈ **1.3 TB to transfer** (we keep only
 #     the ~1 GB downsampled result). At ~3 MB/s that is a **multi-day** download. It is fully
-#     RESUME-SAFE: re-run any time — already-cached chunks are skipped instantly. Consider a
-#     bulk GUGiK file download instead if you truly need all of Poland.
+#     RESUME-SAFE: re-run any time — already-cached chunks are skipped instantly.
+#
+# FUTURE (faster all-Poland path): GUGiK also publishes the NMT as BULK DOWNLOADABLE FILES via
+#     its file repository (per-arkusz GeoTIFF/ASC archives, and ready EPSG:2180 mosaics), which
+#     would be far faster than tile-by-tile WCS for the whole country. The WCS path here is the
+#     right tool for LAZY PER-REGION fetch (the common case); a bulk-file importer is only worth
+#     building if we genuinely need all 312k km² warmed. See the project plan for the TODO.
 #
 # Knobs (env):
 #   DTM_CHUNK_DEG   chunk size in degrees (default 0.10 ≈ 8×11 km, ~25 native tiles/chunk)
