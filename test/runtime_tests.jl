@@ -45,9 +45,9 @@ end
                 @test estimate_build(root, region).calibrated
 
                 f = estimate_full(root, region)
-                @test f.total_seconds ≈ f.graph_seconds + f.scenic_seconds + f.dtm_seconds
+                @test f.total_seconds ≈ f.graph_seconds + f.scenic_seconds   # build doesn't block on DTM download
                 @test f.scenic_seconds > f.graph_seconds         # scenic carries the larger fixed cost
-                @test f.dtm_seconds >= 0                          # 0 when the DTM is cached, else the download term
+                @test f.dtm_cached isa Bool                       # flags terrain source (GUGiK cached vs SRTM)
             end
         end
     end

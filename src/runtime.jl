@@ -71,11 +71,12 @@ function estimate_build(root::AbstractString, region::Region)
 end
 
 """
-    estimate_full(root, region) -> (; area_km2, graph_seconds, scenic_seconds, dtm_seconds, total_seconds, bytes, calibrated)
+    estimate_full(root, region) -> (; area_km2, graph_seconds, scenic_seconds, total_seconds, bytes, dtm_cached, calibrated)
 
-Predict the FULL area cost (graph + scenic). Time = fixed-dominated per stage, PLUS the GUGiK DTM
-download when it isn't cached (`dtm_seconds`, the dominant first-time cost — ~0 once cached); disk
-= area-linear.
+Predict the FULL area cost (graph + scenic). Time = fixed-dominated per stage; disk = area-linear.
+The interactive build does NOT block on a GUGiK download — it uses the cached DTM if present, else
+SRTM — so the slow download is not in the time estimate; `dtm_cached` just flags which terrain
+source this area will use (prefetch the DTM out-of-band for precise terrain).
 """
 function estimate_full(root::AbstractString, region::Region)
     a = area_km2(region.bbox)
@@ -83,9 +84,8 @@ function estimate_full(root::AbstractString, region::Region)
     sb, sc = _bytes_per_km2(root, :scenic, SEED_SCENIC_BYTES_PER_KM2)
     gsec = GRAPH_FIXED_S + a * GRAPH_RATE_S_PER_KM2
     ssec = SCENIC_FIXED_S + a * SCENIC_RATE_S_PER_KM2
-    dsec = dtm_cached(region.bbox) ? 0.0 : a * DTM_FETCH_S_PER_KM2     # height-data download (cache-aware)
-    return (area_km2 = a, graph_seconds = gsec, scenic_seconds = ssec, dtm_seconds = dsec,
-            total_seconds = gsec + ssec + dsec, bytes = round(Int, a * (gb + sb)), calibrated = gc && sc)
+    return (area_km2 = a, graph_seconds = gsec, scenic_seconds = ssec, total_seconds = gsec + ssec,
+            bytes = round(Int, a * (gb + sb)), dtm_cached = dtm_cached(region.bbox), calibrated = gc && sc)
 end
 
 """

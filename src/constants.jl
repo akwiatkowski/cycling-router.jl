@@ -171,12 +171,6 @@ const GRAPH_RATE_S_PER_KM2 = 0.004
 const SCENIC_FIXED_S = 17.0
 "Per-km² seconds added to a scenic build."
 const SCENIC_RATE_S_PER_KM2 = 0.015
-"""
-Per-km² seconds to DOWNLOAD the GUGiK 1 m DTM when it isn't cached: ~4.2 MB/km² of native source
-at the measured ~3 MB/s aggregate ⇒ ~1.4 s/km². This DOMINATES a first-time scenic build (the
-nature/quietness rates are ~0.015); once the bbox's DTM is cached it costs ~0. See findings/gugik.
-"""
-const DTM_FETCH_S_PER_KM2 = 1.4
 
 # ── DTM sanity check (cross-validate GUGiK against SRTM) ─────────────────────────────────────
 # After fetching, a chunk can still be CORRUPT (a valid-looking but wrong/zero TIFF, or mostly
@@ -184,15 +178,24 @@ const DTM_FETCH_S_PER_KM2 = 1.4
 # a bit LOWER than SRTM (a surface model with canopy/buildings), but it should never diverge wildly.
 
 """
-Max mean |GUGiK − SRTM| (meters) for a chunk to pass the sanity check. Bare-earth vs surface model
-differs by canopy/building height — usually < ~30 m even in forest/city — so 50 m tolerates that
-while catching corruption (zeros/garbage diverge by hundreds). Raise if false positives in dense
-forest; lower to be stricter.
+Max mean |GUGiK − SRTM| (meters) for a chunk to pass the SRTM cross-check (prefetch only). Kept
+GENEROUS — GUGiK is bare-earth, SRTM a surface model, so over a city the difference is the building
+height (tens of metres) and that's NORMAL, not corruption. 75 m tolerates dense urban offsets while
+still catching gross garbage. The robust corruption catch is the relief guard below, not this.
 """
-const DTM_SANITY_MAX_DIFF_M = 50.0
+const DTM_SANITY_MAX_DIFF_M = 75.0
 
 "Max fraction of a chunk that may be void (no-data) before it's flagged as bad."
 const DTM_SANITY_MAX_VOID_FRAC = 0.4
+
+"""
+Minimum elevation RANGE (max−min, meters) a fetched DTM must show, else it's degenerate/corrupt.
+The classic failure is an all-zero raster (the broken server scaler) — its range is 0. Even the
+flattest Polish terrain varies by more than this over a fetched region, so 1 m cleanly catches
+constant/zero garbage WITHOUT needing SRTM (so it never false-positives on cities). Save is refused
+below this.
+"""
+const DTM_MIN_RELIEF_M = 1.0
 
 "Seed graph artifact size per km² (used until real builds calibrate it)."
 const SEED_BYTES_PER_KM2 = 15.2e6 / 486

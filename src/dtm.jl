@@ -149,6 +149,22 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         v = raw[i]
         dm[i] = (isnan(v) || v <= -9000f0) ? Int16(-32768) : round(Int16, clamp(v * 10f0, -32760f0, 32760f0))
     end
+
+    # Reject degenerate/corrupt output BEFORE caching — e.g. an all-zero raster from a broken fetch.
+    # SRTM-free + city-safe: real terrain over a fetched region always varies by > DTM_MIN_RELIEF_M
+    # and isn't mostly void, whereas garbage is constant/zero (relief ≈ 0). City building height
+    # never trips this (we look at GUGiK's own relief, not a diff against SRTM).
+    vmin, vmax, nvalid = typemax(Int16), typemin(Int16), 0
+    @inbounds for d in dm
+        d == Int16(-32768) && continue
+        nvalid += 1; d < vmin && (vmin = d); d > vmax && (vmax = d)
+    end
+    void_frac = 1 - nvalid / length(dm)
+    relief_m = nvalid == 0 ? 0.0 : (vmax - vmin) * DTM_VERTICAL_SCALE
+    (void_frac > DTM_SANITY_MAX_VOID_FRAC || relief_m < DTM_MIN_RELIEF_M) &&
+        error("DTM for bbox $(bbox) failed sanity (void=$(round(void_frac, digits = 2)), " *
+              "relief=$(round(relief_m, digits = 1))m) — not caching")
+
     open(io -> write(io, dm), joinpath(work, "dm.i16"), "w")
     open(joinpath(dir, key * ".json"), "w") do io       # sidecar first
         JSON3.write(io, Dict("min_lon" => gt[1], "max_lat" => gt[4], "xstep" => gt[2], "ystep" => -gt[6],
