@@ -38,6 +38,7 @@ parse_bbox(s) = (p = parse.(Float64, split(s, ",")); BBox(p[1], p[2], p[3], p[4]
 const AREA  = haskey(ENV, "DTM_BBOX") ? parse_bbox(ENV["DTM_BBOX"]) : POLAND
 const STEP  = parse(Float64, get(ENV, "DTM_CHUNK_DEG", "0.10"))
 const RES_M = parse(Float64, get(ENV, "DTM_RES_M", string(DTM_DEFAULT_RESOLUTION_M)))
+const SANITY = get(ENV, "DTM_SANITY", "1") != "0"   # cross-check each chunk against SRTM (1=on)
 
 # Enumerate chunk bboxes snapped to a global STEP grid, so chunk keys are stable across runs
 # (a resumed run hits the exact same cache files).
@@ -68,10 +69,11 @@ function main()
     println("  cache dir : $(dtm_cache_dir())")
     println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 1 m source at ~3 MB/s " *
             "(≈ $(M.format_duration(est_transfer / 3e6))). Resume-safe — Ctrl-C any time.")
+    SANITY && println("  sanity    : each chunk cross-checked vs SRTM (re-fetched once if it diverges)")
     println(repeat("─", 72))
 
     t0 = time()
-    done = failed = cached = 0
+    done = failed = cached = suspicious = 0
     bytes = 0
     km2_built = 0.0
     fetch_time = 0.0
@@ -80,6 +82,17 @@ function main()
     for (i, c) in enumerate(chunks)
         tchunk = @elapsed try
             p = fetch_region_dtm(c; resolution_m = RES_M)
+            # SRTM cross-check (validates cached chunks too); re-fetch ONCE if it looks corrupt.
+            if SANITY
+                chk = sanity_check_dtm(p)
+                if !chk.ok
+                    suspicious += 1
+                    md = isnan(chk.mean_abs_diff) ? "n/a" : string(round(chk.mean_abs_diff, digits = 1), "m")
+                    @warn "chunk $i diverges from SRTM — re-fetching" bbox = c void = round(chk.void_frac, digits = 2) meandiff = md
+                    p = fetch_region_dtm(c; resolution_m = RES_M, force = true)
+                    sanity_check_dtm(p).ok || @warn "chunk $i still off after re-fetch — left for review" bbox = c
+                end
+            end
             bytes += filesize(p)
             km2_built += area_km2(c)
             done += 1
@@ -87,21 +100,21 @@ function main()
             failed += 1
             @warn "chunk $i skipped" bbox = c err = sprint(showerror, e)
         end
-        was_cached = tchunk < 1.0                        # resume hit returns near-instantly
+        was_cached = tchunk < 1.0                        # resume hit (+ sanity sample) returns near-instantly
         was_cached ? (cached += 1) : (fetched += 1; fetch_time += tchunk)
 
         # Predicted total final cache size: extrapolate bytes/km² from what we've built so far.
         pred = km2_built > 0 ? round(Int, bytes / km2_built * total_km2) : 0
         # ETA from the average cost of an actually-fetched chunk (cached ones are ~free).
         eta = fetched > 0 ? fetch_time / fetched * (n - i) : 0.0
-        @printf("[%4d/%d %5.1f%%] ok=%d cached=%d fail=%d  cache=%s  pred-total≈%s  elapsed=%s  eta=%s\n",
-                i, n, 100i / n, done, cached, failed, M.format_bytes(bytes),
+        @printf("[%4d/%d %5.1f%%] ok=%d cached=%d susp=%d fail=%d  cache=%s  pred-total≈%s  elapsed=%s  eta=%s\n",
+                i, n, 100i / n, done, cached, suspicious, failed, M.format_bytes(bytes),
                 M.format_bytes(pred), M.format_duration(time() - t0), M.format_duration(eta))
     end
 
     println(repeat("─", 72))
-    @printf("DONE: %d built (%d from cache), %d failed — %s on disk in %s\n",
-            done, cached, failed, M.format_bytes(bytes), M.format_duration(time() - t0))
+    @printf("DONE: %d built (%d from cache), %d suspicious, %d failed — %s on disk in %s\n",
+            done, cached, suspicious, failed, M.format_bytes(bytes), M.format_duration(time() - t0))
 end
 
 main()

@@ -19,11 +19,14 @@ const DTM_TILE_DEG = 0.02
 # The WCS throttles each connection to ~1 MB/s (measured), but aggregate throughput scales
 # near-linearly with concurrent connections up to ~6 (≈3 MB/s, where real bandwidth caps it).
 # So we fetch tiles concurrently. 6 = near-max throughput while staying polite to the server.
-const DTM_FETCH_CONCURRENCY = 6
-# How many times to re-fetch+warp a tile before giving up on it. The server occasionally returns a
-# truncated TIFF under concurrency; a re-fetch almost always fixes it. A tile that fails every
-# attempt is skipped (its area falls back to SRTM per-cell), not fatal to the whole region.
+const DTM_FETCH_CONCURRENCY = 4
+# How many times to re-fetch+warp a tile before giving up on it. The server returns truncated TIFFs
+# or empty replies when pushed, so a re-fetch (after a backoff) usually fixes it. A tile that fails
+# every attempt is skipped (its area falls back to SRTM per-cell), not fatal to the whole region.
 const DTM_TILE_RETRIES = 3
+# Seconds to wait before re-attempting a failed tile, × attempt number — gives the (rate-limited /
+# overloaded) WCS time to recover instead of hammering it, which is what causes the failures.
+const DTM_RETRY_BACKOFF_S = 3.0
 # Stored as Int16 DECIMETERS (elevation × 10) → 0.1 m vertical precision. Poland's −1.8…2600 m
 # becomes −18…26000, well within Int16 (±32767), leaving −32768 free as the void sentinel.
 const DTM_VERTICAL_SCALE = 0.1       # meters per stored Int16 unit
@@ -61,9 +64,11 @@ function _fetch_native_tile(lon1, lat1, lon2, lat2, path)
     nmin, nmax = extrema(last.(pts))
     url = string(GUGIK_NMT_WCS, "?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID=", GUGIK_NMT_COVERAGE,
                  "&SUBSET=x(", emin, ",", emax, ")&SUBSET=y(", nmin, ",", nmax, ")&FORMAT=image/tiff")
-    # -f: fail on HTTP errors; --retry: curl-level retry on transient/connection errors. A SILENTLY
-    # truncated body still slips through here — that's caught later when gdalwarp fails to read it.
-    run(`curl -fsS --retry 3 --retry-delay 2 --max-time 300 $url -o $path`)
+    # -f: fail on HTTP errors; --retry/--retry-all-errors: curl-level retry on transient errors AND
+    # empty replies (52). Quiet (-s, no -S) + stderr to devnull — the worker handles & reports
+    # failures itself. A SILENTLY truncated body still slips through; gdalwarp catches that later.
+    run(pipeline(`curl -fs --retry 3 --retry-delay 2 --retry-all-errors --max-time 300 $url -o $path`,
+                 stderr = devnull))
     return path
 end
 
@@ -104,11 +109,13 @@ function fetch_region_dtm(bbox::BBox; resolution_m::Real = DTM_DEFAULT_RESOLUTIO
         # SRTM, far better than losing GUGiK for the whole region.
         for attempt in 1:DTM_TILE_RETRIES
             try
+                attempt > 1 && sleep(DTM_RETRY_BACKOFF_S * (attempt - 1))   # back off so the WCS recovers
                 _fetch_native_tile(tlon, tlat, tlon2, tlat2, raw)
                 # downsample 1 m → target res (average), reproject WGS84, snap to a common grid.
                 # Float32 meters here; the ×10 → Int16 decimeter conversion happens in Julia below.
-                run(`gdalwarp -q $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average -ot Float32
-                     -dstnodata -9999 -overwrite`)
+                # gdalwarp stderr → devnull: a truncated tile spams TIFF errors we already handle.
+                run(pipeline(`gdalwarp -q $raw $low -t_srs EPSG:4326 -tr $deg $deg -tap -r average
+                              -ot Float32 -dstnodata -9999 -overwrite`, stderr = devnull))
                 rm(raw; force = true)        # discard the heavy 1 m tile immediately
                 report("fetch elevation — $(Threads.atomic_add!(done, 1) + 1)/$ntiles GUGiK 1m tiles")
                 return low
@@ -197,4 +204,41 @@ function sample_dtm(grid::DTMGrid, lat::Real, lon::Real)
     top = a * (1 - tx) + b * tx
     bot = cc * (1 - tx) + d * tx
     return top * (1 - ty) + bot * ty
+end
+
+"""
+    sanity_check_dtm(gz; samples=400) -> (; void_frac, mean_abs_diff, max_abs_diff, srtm_present, ok)
+
+Cross-check a cached DTM against SRTM as an independent baseline. Samples a lattice over the grid
+and compares GUGiK bare-earth vs SRTM (a SURFACE model — GUGiK is normally a bit LOWER under
+canopy/buildings, so modest diffs are expected). Flags corruption: a mostly-void grid
+(`> DTM_SANITY_MAX_VOID_FRAC`) or implausible divergence (`mean |Δ| > DTM_SANITY_MAX_DIFF_M`).
+`ok=false` ⇒ the chunk looks bad and should be re-fetched. Where SRTM is absent (`elevation_at`
+returns 0), only the void test applies.
+"""
+function sanity_check_dtm(gz::AbstractString; samples::Int = 400)
+    grid = load_dtm_grid(gz)
+    side = max(2, round(Int, sqrt(samples)))
+    latspan = grid.ny * grid.ystep
+    lonspan = grid.nx * grid.xstep
+    nvoid = nsrtm = ntot = 0
+    sumabs = maxabs = 0.0
+    for i in 0:side-1, j in 0:side-1
+        lat = grid.max_lat - (i + 0.5) / side * latspan
+        lon = grid.min_lon + (j + 0.5) / side * lonspan
+        ntot += 1
+        d = sample_dtm(grid, lat, lon)
+        isnan(d) && (nvoid += 1; continue)
+        s = elevation_at(lat, lon)               # SRTM meters; 0.0 when no tile / void
+        if s != 0.0
+            nsrtm += 1
+            ad = abs(d - s); sumabs += ad; maxabs = max(maxabs, ad)
+        end
+    end
+    void_frac = nvoid / ntot
+    srtm_present = nsrtm > 0
+    mean_abs = srtm_present ? sumabs / nsrtm : NaN
+    ok = void_frac <= DTM_SANITY_MAX_VOID_FRAC && (!srtm_present || mean_abs <= DTM_SANITY_MAX_DIFF_M)
+    return (void_frac = void_frac, mean_abs_diff = mean_abs, max_abs_diff = maxabs,
+            srtm_present = srtm_present, ok = ok)
 end

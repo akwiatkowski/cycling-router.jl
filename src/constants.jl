@@ -178,6 +178,22 @@ nature/quietness rates are ~0.015); once the bbox's DTM is cached it costs ~0. S
 """
 const DTM_FETCH_S_PER_KM2 = 1.4
 
+# ── DTM sanity check (cross-validate GUGiK against SRTM) ─────────────────────────────────────
+# After fetching, a chunk can still be CORRUPT (a valid-looking but wrong/zero TIFF, or mostly
+# void from skipped tiles). SRTM is an independent baseline: GUGiK is bare-earth so it's normally
+# a bit LOWER than SRTM (a surface model with canopy/buildings), but it should never diverge wildly.
+
+"""
+Max mean |GUGiK − SRTM| (meters) for a chunk to pass the sanity check. Bare-earth vs surface model
+differs by canopy/building height — usually < ~30 m even in forest/city — so 50 m tolerates that
+while catching corruption (zeros/garbage diverge by hundreds). Raise if false positives in dense
+forest; lower to be stricter.
+"""
+const DTM_SANITY_MAX_DIFF_M = 50.0
+
+"Max fraction of a chunk that may be void (no-data) before it's flagged as bad."
+const DTM_SANITY_MAX_VOID_FRAC = 0.4
+
 "Seed graph artifact size per km² (used until real builds calibrate it)."
 const SEED_BYTES_PER_KM2 = 15.2e6 / 486
 "Seed scenic artifact size per km²."
