@@ -6,9 +6,20 @@
 # params. The graph never changes; preferences are applied at query time.
 
 import Mmap
+import JpegTurbo
+using ColorTypes: Gray
+using FixedPointNumbers: N0f8
 
 "Version of the scenic field algorithm/params. Bump to invalidate scenic artifacts on change."
-const SCENIC_PARAMS_VERSION = "fields-v8"   # v8: terrain from GUGiK bare-earth DTM (SRTM fallback)
+const SCENIC_PARAMS_VERSION = "fields-v9"   # v9: field rasters stored as lossy JPEG (was raw f32)
+
+"""
+JPEG quality for the persisted field rasters. They are preview-only (the heatmap overlay), so
+lossy storage is fine: scores are ∈[0,1] and the preview strides, thresholds, then rounds to 3
+digits — ~1-level quantization noise is invisible. q=80 shrinks the 25 m diversity raster ~54×
+(≈379 MB → ≈7 MB per region). The per-edge routing ingredients stay raw Float32 (lossless).
+"""
+const FIELD_JPEG_QUALITY = 80
 
 """
 Per-edge scenic ingredients, aligned 1:1 with a `RoadGraph`'s directed edge slots. THREE
@@ -68,9 +79,13 @@ function write_scenic_files(dir::AbstractString, ing::ScenicIngredients)
                             "bytes" => sizeof(ing.diversity) + sizeof(ing.quiet) + sizeof(ing.terrain))
 end
 
-# Persist a field's score raster (column-major) + its grid geometry (for the preview heatmap).
+# Persist a field's score raster + its grid geometry (for the preview heatmap). Stored as a
+# grayscale JPEG (q=`FIELD_JPEG_QUALITY`): scores ∈[0,1] map to the 8-bit grayscale range, and
+# the nlat×nlon matrix orientation round-trips so the decoded image reuses the same column-major
+# linear indexing as the old raw layout. Lossy by design — see `FIELD_JPEG_QUALITY`.
 function _write_field(dir::AbstractString, fname::AbstractString, field::ScalarField)
-    open(io -> write(io, vec(field.score)), joinpath(dir, fname), "w")
+    img = Gray{N0f8}.(clamp.(field.score, 0f0, 1f0))   # nlat rows × nlon cols, [0,1] → [0,255]
+    JpegTurbo.jpeg_encode(joinpath(dir, fname), img; quality = FIELD_JPEG_QUALITY)
     return Dict{String,Any}("nlat" => field.nlat, "nlon" => field.nlon,
                             "min_lat" => field.min_lat, "min_lon" => field.min_lon,
                             "cell_lat" => field.cell_lat, "cell_lon" => field.cell_lon,
@@ -80,8 +95,8 @@ end
 """
     load_scenic_field(root, region; source_pbf, layer) -> NamedTuple
 
-Load a persisted scenic field raster (`layer = :diversity | :quiet`) for the preview: grid
-geometry + the (mmap'd, column-major) score vector. Errors if the scenic artifact is missing.
+Load a persisted scenic field raster (`layer = :diversity | :quiet | :terrain`) for the preview:
+grid geometry + the (JPEG-decoded, column-major) score vector. Errors if the artifact is missing.
 """
 function load_scenic_field(root::AbstractString, region::Region; source_pbf::AbstractString, layer::Symbol)
     gspec = graph_spec(region; source_pbf = source_pbf)
@@ -90,10 +105,12 @@ function load_scenic_field(root::AbstractString, region::Region; source_pbf::Abs
     st.valid || error("no scenic artifact for $(region.name) — build it first")
     meta = read_meta(joinpath(st.dir, "meta.json"))
     key = layer === :quiet ? :field_quiet : layer === :terrain ? :field_terrain : :field_diversity
-    fname = layer === :quiet ? "field_quiet.f32" : layer === :terrain ? "field_terrain.f32" : "field_diversity.f32"
+    fname = layer === :quiet ? "field_quiet.jpg" : layer === :terrain ? "field_terrain.jpg" : "field_diversity.jpg"
     d = meta[key]
-    n = Int(d.nlat) * Int(d.nlon)
-    scores = open(io -> Mmap.mmap(io, Vector{Float32}, n), joinpath(st.dir, fname), "r")
+    # Decode the grayscale JPEG raster back to [0,1] floats. The nlat×nlon orientation round-trips,
+    # so `vec` reproduces the original column-major linear layout the preview indexes by.
+    img = JpegTurbo.jpeg_decode(Gray{N0f8}, joinpath(st.dir, fname))
+    scores = vec(Float32.(reinterpret(N0f8, img)))
     return (nlat = Int(d.nlat), nlon = Int(d.nlon), min_lat = Float64(d.min_lat),
             min_lon = Float64(d.min_lon), cell_lat = Float64(d.cell_lat),
             cell_lon = Float64(d.cell_lon), scores = scores)
@@ -160,9 +177,9 @@ function build_region_scenic(root::AbstractString, region::Region;
         end
         report("sample per-edge scenic ingredients")
         dims = write_scenic_files(dir, build_scenic_ingredients(g, divf, qf, tf))
-        dims["field_diversity"] = _write_field(dir, "field_diversity.f32", divf)
-        dims["field_quiet"] = _write_field(dir, "field_quiet.f32", qf)
-        dims["field_terrain"] = _write_field(dir, "field_terrain.f32", tf)
+        dims["field_diversity"] = _write_field(dir, "field_diversity.jpg", divf)
+        dims["field_quiet"] = _write_field(dir, "field_quiet.jpg", qf)
+        dims["field_terrain"] = _write_field(dir, "field_terrain.jpg", tf)
         dims["area_km2"] = round(a, digits = 2)
         dims["build_seconds"] = round(time() - t0, digits = 2)
         dims

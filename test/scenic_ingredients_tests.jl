@@ -34,4 +34,33 @@ using Test
             @test back.terrain == ing.terrain
         end
     end
+
+    @testset "field raster JPEG round-trip (lossy, preview-only)" begin
+        # A realistically-sized smooth raster. Real diversity rasters are millions of 25 m cells;
+        # JpegTurbo's decoder rejects files ≤623 bytes, which only degenerate sub-km² grids hit.
+        nlat, nlon = 128, 160
+        score = Float32[clamp(0.5f0 * i / nlat + 0.5f0 * j / nlon, 0f0, 1f0)
+                        for i in 1:nlat, j in 1:nlon]
+        fld = CyclingRouter.DiversityField(49.0, 19.0, 0.0002, 0.0003, 25.0, nlat, nlon, score)
+        mktempdir() do dir
+            CyclingRouter._write_field(dir, "field_diversity.jpg", fld)
+            path = joinpath(dir, "field_diversity.jpg")
+            @test isfile(path)
+            # lossy: must be well under the raw Float32 footprint
+            @test filesize(path) < sizeof(score)
+
+            # decode exactly as load_scenic_field does and check the column-major layout +
+            # value fidelity. JPEG quantization is ≲1 grayscale level (~1/255).
+            img = CyclingRouter.JpegTurbo.jpeg_decode(
+                CyclingRouter.Gray{CyclingRouter.N0f8}, path)
+            scores = vec(Float32.(reinterpret(CyclingRouter.N0f8, img)))
+            @test length(scores) == nlat * nlon
+            @test all(0f0 .<= scores .<= 1f0)
+            maxerr = 0f0
+            for j in 1:nlon, i in 1:nlat
+                maxerr = max(maxerr, abs(scores[(j - 1) * nlat + i] - score[i, j]))
+            end
+            @test maxerr < 0.02
+        end
+    end
 end
