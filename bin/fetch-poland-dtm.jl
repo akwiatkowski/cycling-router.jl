@@ -66,15 +66,32 @@ function main()
     chunks = chunk_bboxes(AREA, STEP)
     n = length(chunks)
     total_km2 = sum(area_km2(c) for c in chunks)
-    est_transfer = round(Int, total_km2 * 0.23e6)       # ~0.23 MB/km² of 5 m source (1 m fallback ~18× more)
+
+    # Upfront cache audit — how much is left to fetch, and (crucially for the 1 m gap-fill) HOW BIG
+    # that transfer is BEFORE we commit to it. Only MISSING chunks cost bandwidth; already-cached
+    # ones are skipped instantly. Source transfer rate (measured): 1 m native WCS tiles ≈ 4.2 MB/km²,
+    # 5 m static `.asc` sheets ≈ 0.23 MB/km² (~18× smaller) — so the estimate depends on the source.
+    is5m_only = SOURCES == [:gugik5m]
+    is1m_only = SOURCES == [:gugik1m]
+    missing_chunks = [c for c in chunks if !dtm_cached(c; resolution_m = RES_M)]
+    n_missing = length(missing_chunks)
+    missing_km2 = sum(area_km2(c) for c in missing_chunks; init = 0.0)
+    rate_mb_per_km2 = is1m_only ? 4.2 : 0.23
+    est_transfer = round(Int, missing_km2 * rate_mb_per_km2 * 1e6)
+    src_note = is5m_only ? "5 m only (no 1 m fallback)" :
+               is1m_only ? "1 m only — WCS gap-fill for what 5 m couldn't cover" :
+               "5 m preferred → 1 m fallback"
 
     println("GUGiK NMT prefetch")
     println("  area      : $(round(AREA.min_lat,digits=2)),$(round(AREA.min_lon,digits=2)) → " *
             "$(round(AREA.max_lat,digits=2)),$(round(AREA.max_lon,digits=2))")
     println("  chunks    : $n × $(STEP)°   (~$(round(Int, total_km2)) km², $(RES_M) m output)")
+    println("  cached    : $(n - n_missing)/$n already on disk — skipped instantly")
+    println("  to fetch  : $n_missing chunks (~$(round(Int, missing_km2)) km²) ≈ " *
+            "$(M.format_bytes(est_transfer)) of $(is1m_only ? "1 m" : "5 m") source")
     println("  cache dir : $(dtm_cache_dir())")
-    println("  source    : $(join(SOURCES, " → "))$(SOURCES == [:gugik5m] ? "  (5 m only, no 1 m fallback)" : "")")
-    println("  transfer  : ≈ $(M.format_bytes(est_transfer)) of 5 m source. Resume-safe — Ctrl-C any time.")
+    println("  source    : $(join(SOURCES, " → "))  ($src_note)")
+    println("  resume    : re-run any time — Ctrl-C is safe, cached chunks are never re-fetched")
     println("  mode      : strict — a chunk with any failed tile is retried next run, never SRTM-filled " *
             "($(CONC) conn, $(RETRIES) retries/tile)")
     SANITY && println("  sanity    : each chunk cross-checked vs SRTM (re-fetched once if it diverges)")

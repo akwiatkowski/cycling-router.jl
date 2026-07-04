@@ -41,6 +41,8 @@ include("ingest.jl")
 include("scenic.jl")
 include("elevation.jl")
 include("dtm.jl")
+include("dtm_render.jl")    # mosaic cached DTM → elevation raster → coverage / hypsometric images
+include("scenic_render.jl") # mosaic cached scenic fields → diversity / quietness / hilliness images
 include("scenic_field.jl")
 include("gpu_fields.jl")    # KernelAbstractions kernels (CPU + Metal-via-extension) — GPU spike
 
@@ -92,6 +94,13 @@ export ScalarField, DiversityField, QuietnessField, TerrainField,
 export gpu_backend, metal_available, gpu_distance_transform, gpu_presence_field
 export fetch_region_dtm, dtm_cache_dir, dtm_cached, DTM_DEFAULT_RESOLUTION_M, DTM_SOURCES, DTMGrid,
        load_dtm_grid, sample_dtm, sanity_check_dtm
+export POLAND_BBOX, CachedDTM, cached_dtm_tiles, cached_dtm_extent, raster_dims, mosaic_dtm,
+       hypsometric_color, colorize_elevation, colorize_coverage, save_image, dtm_render_dir,
+       COVERAGE_PRESENT, COVERAGE_MISSING, NODATA_COLOR, cached_dtm_sampler
+export CachedField, cached_scenic_fields, mosaic_scenic, colorize_score, scenic_render_dir,
+       SCENIC_LAYERS, VIRIDIS_ANCHORS, RDYLGN_ANCHORS, YLORRD_ANCHORS,
+       mosaic_scenic_score, SCORE_WEIGHTS, colorize_scenic_score, GRAY_GREEN_ANCHORS,
+       SCORE_DISPLAY_LO, SCORE_DISPLAY_HI, SCORE_DISPLAY_GAMMA
 export ScenicIngredients, build_scenic_ingredients, scenic_spec, build_region_scenic,
        load_region_scenic, write_scenic_files, load_scenic_files, SCENIC_PARAMS_VERSION,
        build_region_full, load_scenic_field

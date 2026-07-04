@@ -157,20 +157,20 @@ function build_region_scenic(root::AbstractString, region::Region;
         report("build nature & quietness fields")
         divf = build_nature_field(region.bbox, feat)
         qf = build_quietness_field(region.bbox, busy, feat.cities)
-        # Use whatever elevation data is available: the precise GUGiK bare-earth DTM if it's ALREADY
-        # cached (instant), otherwise fall back to SRTM IMMEDIATELY rather than blocking the build on
-        # a multi-minute download. Prefetch the GUGiK DTM out-of-band with bin/fetch-poland-dtm.jl.
-        # (Kicking off that download in the background on a cache miss is a planned enhancement.)
-        tf = if dtm_cached(region.bbox)
-            try
-                report("elevation — using cached GUGiK DTM")
-                dtm = load_dtm_grid(fetch_region_dtm(region.bbox; report = report))
-                build_terrain_field(region.bbox; smooth = false,
-                    elev = (lat, lon) -> (v = sample_dtm(dtm, lat, lon); isnan(v) ? elevation_at(lat, lon) : v))
-            catch err
-                @warn "cached GUGiK DTM unreadable; terrain from SRTM" exception = err
-                build_terrain_field(region.bbox)
-            end
+        # Use whatever elevation data is available: the precise GUGiK bare-earth DTM if any prefetched
+        # chunks overlap this region (instant, via the chunk mosaic — see `cached_dtm_sampler`),
+        # otherwise fall back to SRTM IMMEDIATELY rather than blocking the build on a multi-minute
+        # download. Warm the GUGiK cache out-of-band with bin/fetch-poland-dtm.jl (`make fetch-dtm-*`).
+        dtm_sampler = try
+            cached_dtm_sampler(region.bbox)
+        catch err
+            @warn "cached GUGiK DTM unreadable; terrain from SRTM" exception = err
+            nothing
+        end
+        tf = if dtm_sampler !== nothing
+            report("elevation — using cached GUGiK DTM (chunk mosaic)")
+            build_terrain_field(region.bbox; smooth = false,
+                elev = (lat, lon) -> (v = dtm_sampler(lat, lon); isnan(v) ? elevation_at(lat, lon) : v))
         else
             report("elevation — GUGiK not cached, using SRTM (prefetch for precise terrain)")
             build_terrain_field(region.bbox)
